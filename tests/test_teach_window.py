@@ -118,15 +118,16 @@ def test_clicking_through_proposed_boxes(app, tmp_path, monkeypatch):
     window = review_window.BoxReviewWindow(p.root, size=10, read_at=frame)
     assert window.windowTitle() == "Check the boxes"
     assert [t.state for t in window.tiles] == ["accept"] * 3
-    # A box has no "none of these": a click goes accept -> reject.
-    QTest.mouseClick(window.tiles[1], Qt.LeftButton)
-    assert window.tiles[1].state == "reject"
-    QTest.mouseClick(window.tiles[2], Qt.LeftButton)
-    QTest.mouseClick(window.tiles[2], Qt.LeftButton)
-    assert window.tiles[2].state == "undecided"
+    # The answers sit under the tile (a click on the picture opens the editor):
+    # Wrong keeps the frame as one with nothing to box.
+    answers = window.tiles[1].parentWidget().findChild(review_window.BoxAnswers)
+    answers.buttons[review_window.NO_BOX_ANSWER].click()
+    assert window.tiles[1].state == review_window.NEGATIVE
+    window.tiles[2].set_state("undecided")
     window.save(and_next=True)
 
-    verdicts = {b.time: b.verdict for b in boxes.store(Project.load(p.root)).boxes}
+    verdicts = {b.time: b.verdict for b in boxes.store(Project.load(p.root)).boxes
+                if b.class_name}
     assert verdicts == {1.0: "accepted", 2.0: "rejected", 3.0: "pending"}
     # The undecided box comes back in the next batch, alone.
     assert [t.item["time"] for t in window.tiles] == [3.0]

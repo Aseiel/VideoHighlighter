@@ -31,7 +31,7 @@ import numpy as np
 from modules.teach import embed as embed_mod
 from modules.teach.naming import PROMPTS, load_vocabulary
 from modules.teach.project import (
-    LABELS_FILE, NEGATIVE as SAMPLE_NEGATIVE, OBJECTS, Project,
+    AUTO_BOX, LABELS_FILE, NEGATIVE as SAMPLE_NEGATIVE, OBJECTS, Project,
 )
 from modules.vision.label_store import (
     ACCEPTED, NEGATIVE, PENDING, REJECTED, LabelledBox, LabelStore,
@@ -211,6 +211,8 @@ def propose(project: Project, detector, embedder, *,
 
 
 SEED_SOURCE = "seed"          # a box drawn on purpose to say "this one" (``seed``)
+FIXED_SOURCE = "fixed"        # a proposal someone pulled into shape on a box sheet
+DETECTOR_SOURCE = "detector"  # taken from a class the project's own detector finds
 
 
 def crop_vectors(project: Project, labels: LabelStore, embedder, read_at) -> dict:
@@ -414,8 +416,60 @@ def next_sheet(project: Project, size: int = 20, *, read_at: Optional[Callable] 
     return record
 
 
+def parse_fixes(entries: Sequence[str]) -> dict:
+    """``["3=0.1,0.2,0.3,0.4", ...]`` -> ``{3: (0.1, 0.2, 0.3, 0.4)}``: a tile's
+    box as it should have been, normalised x, y, w, h."""
+    fixes = {}
+    for entry in entries or ():
+        n, _, coords = str(entry).partition("=")
+        found = []
+        for part in coords.split(";"):
+            part, _, cls = part.partition("@")
+            values = tuple(float(v) for v in part.split(","))
+            if len(values) != 4:
+                raise ValueError(f"{entry!r}: a box is x,y,w,h[@class] (several: ;-separated)")
+            found.append({"box": values, "class": cls.strip()} if cls.strip() else values)
+        fixes[int(n)] = found[0] if len(found) == 1 else found
+    return fixes
+
+
+def _box_list(value, default_class: str = "") -> list:
+    """One box or several, each ``(x, y, w, h)`` or ``{"box": ..., "class": ...}``
+    -> a list of ``((x, y, w, h), class)``; a box without a class keeps
+    ``default_class`` (the class it was proposed as)."""
+    if not value:
+        return []
+    if isinstance(value, dict) or isinstance(value[0], (int, float)):
+        value = [value]
+    out = []
+    for entry in value:
+        if isinstance(entry, dict):
+            out.append((tuple(float(v) for v in entry["box"]),
+                        str(entry.get("class") or default_class)))
+        else:
+            out.append((tuple(float(v) for v in entry), default_class))
+    return out
+
+
+def _check_box(box: Sequence[float]) -> Optional[str]:
+    x, y, w, h = box
+    if w <= 0 or h <= 0:
+        return "has no area"
+    if x < -1e-6 or y < -1e-6 or x + w > 1 + 1e-6 or y + h > 1 + 1e-6:
+        return "goes outside the frame"
+    return None
+
+
 def apply_verdicts(project: Project, number: int, *, accept: str = "",
-                   reject: str = "", accept_rest: bool = False) -> dict:
+                   reject: str = "", accept_rest: bool = False,
+                   fixed: Optional[dict] = None, empty: str = "") -> dict:
+    """Record a box sheet's answers. ``fixed`` maps a tile to the box it
+    should have had: the proposal is rejected (it was wrong, and the learnt
+    cutoff should know it) and the corrected box is kept (``FIXED_SOURCE``).
+    ``empty`` tiles show nothing to box in that frame: the proposal is
+    rejected and the frame is kept as an empty one, which teaches the
+    detector where not to fire. Only that frame: another frame of the same
+    sample may still show the thing."""
     from modules.teach.review import parse_numbers
 
     with open(project.path("review", f"{BOX_REVIEW_PREFIX}-{number:04d}.json"),
@@ -424,18 +478,37 @@ def apply_verdicts(project: Project, number: int, *, accept: str = "",
     labels = store(project)
     by_key = {(b.video, round(b.time, 3), b.class_name, tuple(round(v, 5) for v in b.box)): b
               for b in labels.boxes}
+    classes_of = {item["n"]: item["class_name"] for item in sheet["items"]}
+    names = set(project.class_names())
+    fixed = {int(n): _box_list(value, classes_of.get(int(n), ""))
+             for n, value in (fixed or {}).items()}
+    for n, kept in fixed.items():
+        if not kept:
+            return {"applied": 0, "errors": [f"tile {n}: a fix needs at least one box"]}
+        for box, cls in kept:
+            problem = _check_box(box)
+            if problem:
+                return {"applied": 0, "errors": [f"tile {n}: the fixed box {problem}"]}
+            if cls not in names:
+                return {"applied": 0, "errors": [f"tile {n}: {cls!r} is not a class here"]}
     decided = {n: ACCEPTED for n in parse_numbers(accept)}
-    for n in parse_numbers(reject):
-        if n in decided:
-            return {"applied": 0, "errors": [f"tile {n} was given two verdicts"]}
-        decided[n] = REJECTED
+    for wanted, numbers in ((REJECTED, reject), (NEGATIVE, empty)):
+        for n in parse_numbers(numbers):
+            if n in decided:
+                return {"applied": 0, "errors": [f"tile {n} was given two verdicts"]}
+            decided[n] = wanted
+    both = sorted(set(decided) & set(fixed))
+    if both:
+        return {"applied": 0, "errors": [f"tile {n} was given a verdict and a fixed box"
+                                         for n in both]}
     if accept_rest:
         for item in sheet["items"]:
-            decided.setdefault(item["n"], ACCEPTED)
+            if item["n"] not in fixed:
+                decided.setdefault(item["n"], ACCEPTED)
     applied, errors = 0, []
     for item in sheet["items"]:
         verdict = decided.get(item["n"])
-        if verdict is None:
+        if verdict is None and item["n"] not in fixed:
             continue
         key = (item["video"], round(item["time"], 3), item["class_name"],
                tuple(round(v, 5) for v in item["box"]))
@@ -443,11 +516,30 @@ def apply_verdicts(project: Project, number: int, *, accept: str = "",
         if box is None:
             errors.append(f"tile {item['n']}: that box is no longer in labels.json")
             continue
-        labels.set_verdict(box, verdict)
+        if item["n"] in fixed:
+            labels.set_verdict(box, REJECTED)
+            for kept, cls in fixed[item["n"]]:     # one box per thing in the frame
+                labels.add(LabelledBox(video=box.video, time=box.time,
+                                       class_name=cls, box=kept,
+                                       source=FIXED_SOURCE, confidence=1.0, verdict=ACCEPTED))
+        elif verdict == NEGATIVE:
+            labels.set_verdict(box, REJECTED)
+            labels.add(LabelledBox(video=box.video, time=box.time, class_name="",
+                                   source="hand", verdict=NEGATIVE))
+        else:
+            labels.set_verdict(box, verdict)
         applied += 1
     labels.save()
+    if applied:
+        # The sheet keeps what was answered, so "back" can show it again as it
+        # was left, and only sheets saved this way can be taken back.
+        sheet["answers"] = {str(n): {"fixed": [{"box": list(b), "class": c} for b, c in kept]}
+                            for n, kept in fixed.items()}
+        sheet["answers"].update({str(n): {"verdict": v} for n, v in decided.items()})
+        sheet["saved"] = time.time()
+        _write_sheet(project, number, sheet)
     result = {"applied": applied, "errors": errors}
-    if any(item["n"] in decided for item in sheet["items"]):
+    if any(item["n"] in decided or item["n"] in fixed for item in sheet["items"]):
         # New answers can set or move a class's cutoff: apply it now, so the
         # rest of the queue is accepted the moment enough has been checked,
         # and turn found boxes into sample verdicts.
@@ -456,6 +548,116 @@ def apply_verdicts(project: Project, number: int, *, accept: str = "",
         result.update(auto_accepted=auto["auto_accepted"], taken_back=auto["taken_back"],
                       samples_accepted=find.settle(project, labels)["accepted"])
     return result
+
+
+def reopen_sheet(project: Project, number: int) -> dict:
+    """Take back a box sheet's answers, as if it had never been saved.
+
+    Its boxes go back to waiting; what answering added at its frames (a fixed
+    box, an empty frame) is removed; samples its boxes accepted are undecided
+    again. The cutoff is then learnt afresh from what is still answered.
+    """
+    from modules.teach import cutoff, find
+
+    path = project.path("review", f"{BOX_REVIEW_PREFIX}-{number:04d}.json")
+    with open(path, "r", encoding="utf-8") as handle:
+        sheet = json.load(handle)
+    asked_at = float(sheet.get("created") or os.path.getmtime(path)) - 1.0
+    labels = store(project)
+    by_key = {(b.video, round(b.time, 3), b.class_name, tuple(round(v, 5) for v in b.box)): b
+              for b in labels.boxes}
+    frames = {(item["video"], round(item["time"], 3)) for item in sheet["items"]}
+    reopened = 0
+    for item in sheet["items"]:
+        box = by_key.get((item["video"], round(item["time"], 3), item["class_name"],
+                          tuple(round(v, 5) for v in item["box"])))
+        if box is not None and box.verdict != PENDING:
+            labels.set_verdict(box, PENDING)
+            reopened += 1
+    added = lambda b: (b.video, round(b.time, 3)) in frames and b.added >= asked_at and (  # noqa: E731
+        b.source == FIXED_SOURCE or (b.verdict == NEGATIVE and not b.class_name))
+    removed = sum(1 for b in labels.boxes if added(b))
+    labels.boxes = [b for b in labels.boxes if not added(b)]
+    labels.save()
+    undecided = 0
+    videos = {item["video"] for item in sheet["items"]}
+    for sample in project.samples:
+        if (sample.path in videos and sample.verdict == ACCEPTED
+                and sample.decided_by in ("boxes", AUTO_BOX)):
+            sample.verdict, sample.label, sample.decided_by = PENDING, "", ""
+            undecided += 1
+    project.save()
+    auto = cutoff.apply(project, labels)
+    find.settle(project, labels)
+    answers = sheet.pop("answers", {})
+    sheet.pop("saved", None)
+    sheet["reopened"] = time.time()
+    _write_sheet(project, number, sheet)
+    return {"reopened": reopened, "removed": removed, "samples_undecided": undecided,
+            "auto_accepted": auto["auto_accepted"], "waiting": len(store(project).pending()),
+            "answers": answers}
+
+
+def box_progress(project: Project) -> tuple:
+    """``(checked, waiting)``: boxes answered on saved sheets, and boxes still
+    waiting. A person's progress, not the sheet numbers, which count every
+    batch ever shown."""
+    review_dir = project.path("review")
+    checked = 0
+    if os.path.isdir(review_dir):
+        for name in os.listdir(review_dir):
+            if re.match(BOX_REVIEW_PREFIX + r"-\d+\.json$", name):
+                with open(os.path.join(review_dir, name), "r", encoding="utf-8") as handle:
+                    sheet = json.load(handle)
+                if sheet.get("saved"):
+                    checked += len(sheet.get("answers") or {})
+    return checked, len(store(project).pending())
+
+
+def _write_sheet(project: Project, number: int, sheet: dict) -> None:
+    sheet = {k: v for k, v in sheet.items() if k != "tiles"}
+    with open(project.path("review", f"{BOX_REVIEW_PREFIX}-{number:04d}.json"), "w",
+              encoding="utf-8") as handle:
+        json.dump(sheet, handle, indent=1)
+
+
+def last_answered_sheet(project: Project) -> Optional[int]:
+    """The box sheet saved last by answering it (``apply_verdicts``), if any.
+
+    Only sheets saved that way count: a box decided some other way (found
+    again, cleared by a script) is not an answer to take back.
+    """
+    review_dir = project.path("review")
+    if not os.path.isdir(review_dir):
+        return None
+    best = None
+    for name in os.listdir(review_dir):
+        m = re.match(BOX_REVIEW_PREFIX + r"-(\d+)\.json$", name)
+        if not m:
+            continue
+        with open(os.path.join(review_dir, name), "r", encoding="utf-8") as handle:
+            saved = json.load(handle).get("saved")
+        if saved and (best is None or saved > best[0]):
+            best = (saved, int(m.group(1)))
+    return best[1] if best else None
+
+
+def sheet_again(project: Project, number: int, *, read_at: Optional[Callable] = None) -> dict:
+    """A saved sheet as the review window shows it: the same tiles, in the
+    same order, under the same number, so answering it again replaces them."""
+    from modules.teach import review
+
+    read_at = read_at or _read_at
+    with open(project.path("review", f"{BOX_REVIEW_PREFIX}-{number:04d}.json"),
+              "r", encoding="utf-8") as handle:
+        record = json.load(handle)
+    tiles = []
+    for item in record["items"]:
+        frame = read_at(item["video"], item["time"])
+        drawn = [_draw(frame, item["box"], item["class_name"])] if frame is not None else []
+        tiles.append(review._tile(drawn, 220))
+    record["tiles"] = tiles
+    return record
 
 
 # ---------------------------------------------------------------------------

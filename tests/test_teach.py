@@ -584,6 +584,160 @@ def test_box_verdicts_and_the_labeller_worklist(tmp_path):
     assert [t["class"] for t in todo] == ["alpha widget"]
 
 
+def test_a_fixed_box_replaces_the_proposal(tmp_path):
+    p = _object_project(tmp_path)
+    boxes.propose(p, FakeDetector(), CropEmbedder(), read_at=_frame)
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    result = boxes.apply_verdicts(p, record["sheet"], fixed={1: (0.55, 0.1, 0.4, 0.5)})
+    assert result["applied"] == 1 and result["errors"] == []
+    labels = boxes.store(p)
+    mine = [b for b in labels.boxes if b.class_name == "alpha widget"]
+    # The proposal was wrong, so it is rejected; the corrected box is kept as drawn.
+    assert sorted(b.verdict for b in mine) == [ACCEPTED, REJECTED]
+    kept = next(b for b in mine if b.verdict == ACCEPTED)
+    assert kept.box == pytest.approx((0.55, 0.1, 0.4, 0.5)) and kept.source == "fixed"
+    assert boxes.labeler_worklist(p) == []              # it has a box now
+
+
+def test_an_empty_frame_is_kept_and_its_sample_left_open(tmp_path):
+    p = _object_project(tmp_path)
+    boxes.propose(p, FakeDetector(), CropEmbedder(), read_at=_frame)
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    result = boxes.apply_verdicts(p, record["sheet"], empty="1")
+    assert result["applied"] == 1 and result["errors"] == []
+    labels = boxes.store(p)
+    frame = record["items"][0]
+    empties = [b for b in labels.negatives() if b.video == frame["video"]]
+    assert [round(b.time, 3) for b in empties] == [round(frame["time"], 3)]
+    assert empties[0].class_name == ""
+    assert "two verdicts" in boxes.apply_verdicts(p, record["sheet"], accept="1",
+                                                  empty="1")["errors"][0]
+
+
+def _detected_project(tmp_path):
+    from modules.teach import evidence
+    p = Project.create(str(tmp_path / "det"), OBJECTS)
+    p.add_class("narrow thing")
+    _add_samples(p, [0, 0, -1])
+    p.save()
+    evidence._save(p, {"model": "m", "samples": {
+        p.samples[0].id: [{"timestamp": 1.0, "objects": ["wide thing"], "bboxes": [[0.1, 0.1, 0.2, 0.2]],
+                           "confidences": [0.5]},
+                          {"timestamp": 3.0, "objects": ["wide thing", "other"],
+                           "bboxes": [[0.3, 0.3, 0.2, 0.2], [0, 0, 1, 1]], "confidences": [0.8, 0.9]}],
+        p.samples[1].id: [{"timestamp": 2.0, "objects": ["other"], "bboxes": [[0, 0, 1, 1]],
+                           "confidences": [0.9]}],
+    }})
+    return p
+
+
+def test_proposals_from_a_class_the_detector_already_finds(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    result = find.from_detector(p, "wide thing")
+    assert result["proposed"] == 1 and result["class"] == "narrow thing"
+    box = boxes.store(p).pending()[0]
+    # its most confident box, at the frame it was most confident in
+    assert box.time == 3.0 and box.box == pytest.approx((0.3, 0.3, 0.2, 0.2))
+    assert box.source == boxes.DETECTOR_SOURCE
+    assert find.from_detector(p, "wide thing")["proposed"] == 0     # never twice
+
+
+def test_detector_proposals_fill_in_but_never_repeat_a_turned_down_box(tmp_path):
+    from modules.vision.label_store import REJECTED, LabelledBox
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    labels = boxes.store(p)
+    sample = p.samples[0]
+    labels.add(LabelledBox(video=sample.path, time=1.0, class_name="narrow thing",
+                           box=(0, 0, 0.1, 0.1), source=find.FOUND, verdict=REJECTED))
+    labels.save()
+    assert find.from_detector(p, "wide thing")["proposed"] == 1    # a wrong guess: try the detector
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    boxes.apply_verdicts(p, record["sheet"], reject="1")
+    assert find.from_detector(p, "wide thing")["proposed"] == 0    # turned down: not asked again
+
+
+def test_a_fixed_detector_box_settles_its_sample(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    boxes.apply_verdicts(p, record["sheet"], fixed={1: (0.32, 0.3, 0.1, 0.2)})
+    p = Project.load(p.root)
+    assert p.samples[0].verdict == ACCEPTED and p.samples[0].label == "narrow thing"
+
+
+def test_a_saved_box_batch_can_be_taken_back(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    boxes.apply_verdicts(p, record["sheet"], fixed={1: (0.32, 0.3, 0.1, 0.2)})
+    assert boxes.last_answered_sheet(p) == record["sheet"]
+    result = boxes.reopen_sheet(Project.load(p.root), record["sheet"])
+    assert result["reopened"] == 1 and result["removed"] == 1 and result["samples_undecided"] == 1
+    assert result["answers"] == {"1": {"fixed": [{"box": [0.32, 0.3, 0.1, 0.2],
+                                                   "class": "narrow thing"}]}}  # what was answered
+    labels = boxes.store(p)
+    assert [b.verdict for b in labels.boxes] == [PENDING]             # only the proposal, waiting
+    assert Project.load(p.root).samples[0].verdict == PENDING
+    assert boxes.last_answered_sheet(p) is None
+    again = boxes.sheet_again(p, record["sheet"], read_at=lambda *a: None)
+    assert again["sheet"] == record["sheet"]
+    assert [i["box"] for i in again["items"]] == [i["box"] for i in record["items"]]
+    # answered again under the same number, it can be taken back again
+    boxes.apply_verdicts(p, record["sheet"], empty="1")
+    assert boxes.last_answered_sheet(p) == record["sheet"]
+    assert boxes.reopen_sheet(p, record["sheet"])["answers"] == {"1": {"verdict": "negative"}}
+
+
+def test_back_ignores_boxes_decided_outside_a_sheet(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    labels = boxes.store(p)
+    labels.set_verdict(labels.pending()[0], "rejected")      # tidied by a script, not answered
+    labels.save()
+    assert boxes.last_answered_sheet(p) is None
+
+
+def test_a_fixed_box_is_checked(tmp_path):
+    p = _object_project(tmp_path)
+    boxes.propose(p, FakeDetector(), CropEmbedder(), read_at=_frame)
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    assert "outside" in boxes.apply_verdicts(p, record["sheet"],
+                                             fixed={1: (0.8, 0.1, 0.4, 0.5)})["errors"][0]
+    assert "verdict and a fixed" in boxes.apply_verdicts(
+        p, record["sheet"], accept="1", fixed={1: (0.5, 0.1, 0.4, 0.5)})["errors"][0]
+    assert boxes.parse_fixes(["2=0.1,0.2,0.3,0.4"]) == {2: (0.1, 0.2, 0.3, 0.4)}
+    with pytest.raises(ValueError):
+        boxes.parse_fixes(["2=0.1,0.2"])
+
+
+def test_dragging_a_box_edge_corner_or_body():
+    pytest.importorskip("PySide6")
+    from modules.teach.review_window import drag_box
+    box = (0.2, 0.2, 0.4, 0.4)
+    assert drag_box(box, "r", -0.1, 0) == pytest.approx((0.2, 0.2, 0.3, 0.4))
+    assert drag_box(box, "lt", 0.1, 0.1) == pytest.approx((0.3, 0.3, 0.3, 0.3))
+    assert drag_box(box, "move", 0.9, 0) == pytest.approx((0.6, 0.2, 0.4, 0.4))  # stops at the edge
+    x, y, w, h = drag_box(box, "l", 0.9, 0)                                       # edges never cross
+    assert w > 0 and x + w == pytest.approx(0.6)
+
+
+def test_box_window_sends_a_fixed_tile_as_fixed_only():
+    pytest.importorskip("PySide6")
+    from types import SimpleNamespace
+    from modules.teach.review_window import ACCEPT, REJECT, box_verdict_args
+    tiles = [SimpleNamespace(n=1, state=ACCEPT, fixed_boxes=None),
+             SimpleNamespace(n=2, state=ACCEPT, fixed_boxes=[((0.1, 0.1, 0.2, 0.2), "a")]),
+             SimpleNamespace(n=3, state=REJECT, fixed_boxes=None)]
+    assert box_verdict_args(tiles) == {"accept": "1", "reject": "3", "empty": "",
+                                       "fixed": {2: [{"box": [0.1, 0.1, 0.2, 0.2], "class": "a"}]}}
+
+
 def test_labeller_exports_attach_to_the_project_samples(tmp_path):
     p = _object_project(tmp_path)
     sample = p.samples[0]
@@ -1171,3 +1325,303 @@ def test_ordinary_footage_calibrates_to_zero_however_common_the_thing_is(share):
 def test_footage_without_the_thing_is_its_own_ordinary():
     column = np.random.default_rng(1).normal(0.5, 0.03, 200)
     assert abs(scoring.background(column) - np.median(column)) < 1e-9
+
+
+def test_box_answers_are_box_or_no_box_and_the_picture_adjusts(monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    item = {"n": 1, "video": "v.mp4", "time": 1.0, "class_name": "thing",
+            "box": [0.1, 0.1, 0.2, 0.2], "caption": "thing (detector 0.5)", "proposed": "thing"}
+    tile = rw.BoxTile(1, item, Image.new("RGB", (64, 36)), "v.mp4", ["thing"],
+                      max_width=64, choices=(rw.ACCEPT, rw.REJECT, rw.NEGATIVE, rw.UNDECIDED))
+    answers = rw.BoxAnswers(tile)
+    assert list(answers.buttons) == [rw.BOX_ANSWER, rw.NO_BOX_ANSWER]
+    assert answers.buttons["box"].isChecked() and "✓ correct" in tile.caption
+    answers.buttons["no box"].click()
+    assert tile.state == rw.NEGATIVE and "wrong" in tile.caption
+    # adjusting the box in the editor makes it a box again, adjusted
+    tile.set_fixed((0.1, 0.1, 0.1, 0.1))
+    assert answers.buttons["box"].isChecked() and "adjusted" in tile.caption
+    answers.buttons["box"].click()                                  # "Box" keeps the adjustment
+    assert tile.fixed_boxes == [((0.1, 0.1, 0.1, 0.1), "thing")]
+    answers.buttons["no box"].click()
+    assert tile.fixed_boxes is None
+    tile.set_state(rw.REJECT)                                        # S: unreadable, skipped
+    assert not any(b.isChecked() for b in answers.buttons.values())
+    assert rw.box_verdict_args([tile]) == {"accept": "", "reject": "1", "empty": "", "fixed": {}}
+
+
+def test_back_in_the_box_window_shows_the_same_batch_with_its_answers(tmp_path):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from modules.teach import find
+    from modules.teach import review_window as rw
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    window = rw.BoxReviewWindow(p.root, read_at=lambda *a: None)
+    try:
+        sheet = window.record["sheet"]
+        window.tiles[0].set_fixed((0.31, 0.3, 0.1, 0.2))
+        window.save(and_next=True)
+        assert not window.record                                  # nothing left to check
+        window.go_back()
+        assert window.record["sheet"] == sheet
+        assert window.tiles[0].fixed_boxes[0][0] == pytest.approx((0.31, 0.3, 0.1, 0.2))
+        assert rw.tile_answer(window.tiles[0]) == rw.BOX_ANSWER
+    finally:
+        window.close()
+
+
+def test_box_progress_counts_answers_not_sheets(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    for _ in range(3):                                   # shown three times, never answered
+        record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    assert boxes.box_progress(p) == (0, 1)
+    boxes.apply_verdicts(p, record["sheet"], accept="1")
+    assert boxes.box_progress(p) == (1, 0)
+    boxes.reopen_sheet(p, record["sheet"])
+    assert boxes.box_progress(p) == (0, 1)
+
+
+
+def test_two_things_in_one_frame_are_two_boxes(tmp_path):
+    p = _object_project(tmp_path)
+    boxes.propose(p, FakeDetector(), CropEmbedder(), read_at=_frame)
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    two = [(0.55, 0.1, 0.2, 0.3), (0.75, 0.5, 0.2, 0.3)]
+    assert boxes.apply_verdicts(p, record["sheet"], fixed={1: two})["errors"] == []
+    kept = [b.box for b in boxes.store(p).accepted() if b.source == boxes.FIXED_SOURCE]
+    assert sorted(kept) == sorted(two)
+    assert boxes.parse_fixes(["1=0.1,0.1,0.2,0.2;0.5,0.5,0.1,0.1"]) == {
+        1: [(0.1, 0.1, 0.2, 0.2), (0.5, 0.5, 0.1, 0.1)]}
+    assert "at least one box" in boxes.apply_verdicts(p, record["sheet"], fixed={1: []})["errors"][0]
+
+
+def test_the_box_editor_draws_another_box_and_deletes_one():
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    canvas = rw.BoxCanvas(Image.new("RGB", (200, 100)), [0.1, 0.1, 0.2, 0.2])
+    w, h = canvas.width(), canvas.height()
+
+    def mouse(kind, x, y):
+        button = Qt.LeftButton if kind != QMouseEvent.MouseMove else Qt.NoButton
+        return QMouseEvent(kind, QPointF(x, y), QPointF(x, y), Qt.LeftButton,
+                           Qt.LeftButton if kind == QMouseEvent.MouseMove else button, Qt.NoModifier)
+    # drag where there is no box: a second box, the first stays
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.6 * w, 0.5 * h))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.8 * w, 0.8 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.8 * w, 0.8 * h))
+    assert len(canvas.boxes) == 2 and canvas.boxes[1] == pytest.approx((0.6, 0.5, 0.2, 0.3), abs=0.02)
+    # a click with no drag does not leave a sliver behind
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.95 * w, 0.05 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.95 * w, 0.05 * h))
+    assert len(canvas.boxes) == 2
+    # pick the first one by clicking inside it, then delete it
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.2 * w, 0.2 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.2 * w, 0.2 * h))
+    canvas.delete_active()
+    assert canvas.boxes == [pytest.approx((0.6, 0.5, 0.2, 0.3), abs=0.02)]
+
+
+
+def test_a_proposal_can_be_split_into_boxes_of_other_classes(tmp_path):
+    from modules.teach import find
+    p = _detected_project(tmp_path)
+    p.add_class("end part")
+    p.save()
+    find.from_detector(p, "wide thing", "narrow thing")
+    record = boxes.next_sheet(p, read_at=lambda *a: None, renderer=lambda *a, **k: None)
+    split = [{"box": (0.3, 0.3, 0.1, 0.2), "class": "narrow thing"},
+             {"box": (0.4, 0.3, 0.1, 0.2), "class": "end part"}]
+    assert boxes.apply_verdicts(p, record["sheet"], fixed={1: split})["errors"] == []
+    kept = sorted((b.class_name, b.box) for b in boxes.store(p).accepted())
+    assert kept == [("end part", (0.4, 0.3, 0.1, 0.2)), ("narrow thing", (0.3, 0.3, 0.1, 0.2))]
+    bad = [{"box": (0.3, 0.3, 0.1, 0.2), "class": "no such class"}]
+    assert "not a class" in boxes.apply_verdicts(p, record["sheet"], fixed={1: bad})["errors"][0]
+    assert boxes.parse_fixes(["1=0.1,0.1,0.2,0.2@end part"]) == {
+        1: {"box": (0.1, 0.1, 0.2, 0.2), "class": "end part"}}
+
+
+def test_near_identical_frames_of_one_footage_are_asked_once(tmp_path):
+    from modules.teach import evidence, find
+    p = Project.create(str(tmp_path / "dup"), OBJECTS)
+    p.add_class("thing")
+    _add_samples(p, [0, 0, 0])
+    p.samples[2].source = "other footage"
+    p.save()
+    evidence._save(p, {"model": "m", "samples": {
+        s.id: [{"timestamp": 1.0, "objects": ["wide"], "bboxes": [[0.1, 0.1, 0.2, 0.2]],
+                "confidences": [0.9]}] for s in p.samples}})
+    same = np.tile(np.linspace(0, 255, 64, dtype=np.uint8), (36, 1))
+    frames = lambda *a: np.dstack([same] * 3)                     # noqa: E731 - all alike
+    result = find.from_detector(p, "wide", skip_similar=0.95, read_at=frames)
+    # the second sample of the first footage looks the same: not asked;
+    # the same picture in other footage still is.
+    assert result["proposed"] == 2 and result["skipped_similar"] == 1
+
+
+def test_the_editor_gives_each_box_a_class():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    canvas = rw.BoxCanvas(Image.new("RGB", (200, 100)), [((0.1, 0.1, 0.2, 0.2), "a")],
+                          class_names=["a", "b", "c"], default_class="a")
+    canvas.set_class("c")                      # nothing picked: only the next box's class
+    assert canvas.items() == [((0.1, 0.1, 0.2, 0.2), "a")]
+    canvas.active = 0                          # a box clicked on purpose...
+    canvas.set_class("b")                      # ...takes the class
+    assert canvas.items() == [((0.1, 0.1, 0.2, 0.2), "b")]
+    canvas.delete_active()
+    assert canvas.items() == []
+
+
+
+def test_choosing_the_next_class_after_drawing_leaves_the_drawn_box_alone():
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    canvas = rw.BoxCanvas(Image.new("RGB", (200, 100)), [], class_names=["a", "b"],
+                          default_class="a")
+    w, h = canvas.width(), canvas.height()
+
+    def mouse(kind, x, y):
+        held = Qt.LeftButton
+        return QMouseEvent(kind, QPointF(x, y), QPointF(x, y), Qt.LeftButton, held, Qt.NoModifier)
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.1 * w, 0.1 * h))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.3 * w, 0.4 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.3 * w, 0.4 * h))
+    canvas.set_class("b")                                     # for the next box
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.6 * w, 0.5 * h))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.8 * w, 0.8 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.8 * w, 0.8 * h))
+    assert [c for _b, c in canvas.items()] == ["a", "b"]
+
+
+
+def test_a_resized_box_is_done_and_a_plain_click_picks_it():
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    canvas = rw.BoxCanvas(Image.new("RGB", (200, 100)), [((0.2, 0.2, 0.4, 0.4), "a")],
+                          class_names=["a", "b"], default_class="a")
+    w, h = canvas.width(), canvas.height()
+
+    def mouse(kind, x, y):
+        return QMouseEvent(kind, QPointF(x * w, y * h), QPointF(x * w, y * h), Qt.LeftButton,
+                           Qt.LeftButton, Qt.NoModifier)
+    # drag the right edge in: done, so the next class choice leaves it alone
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.6, 0.4))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.5, 0.4))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.5, 0.4))
+    canvas.set_class("b")
+    assert canvas.items()[0][1] == "a" and canvas.items()[0][0][2] == pytest.approx(0.3, abs=0.02)
+    # a plain click on it picks it, and then the class applies
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.3, 0.4))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.3, 0.4))
+    canvas.set_class("b")
+    assert canvas.items()[0][1] == "b"
+
+
+def test_a_box_can_be_drawn_from_any_corner():
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PIL import Image
+    from modules.teach import review_window as rw
+    assert rw.span_box(0.8, 0.9, 0.6, 0.5) == pytest.approx((0.6, 0.5, 0.2, 0.4))
+    assert rw.span_box(0.2, 0.2, -0.5, 1.5) == pytest.approx((0.0, 0.2, 0.2, 0.8))
+    canvas = rw.BoxCanvas(Image.new("RGB", (200, 100)), [])
+    w, h = canvas.width(), canvas.height()
+
+    def mouse(kind, x, y):
+        return QMouseEvent(kind, QPointF(x, y), QPointF(x, y), Qt.LeftButton, Qt.LeftButton,
+                           Qt.NoModifier)
+    # bottom-right to top-left, passing over the start on the way
+    canvas.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, 0.8 * w, 0.8 * h))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.9 * w, 0.9 * h))
+    canvas.mouseMoveEvent(mouse(QMouseEvent.MouseMove, 0.5 * w, 0.3 * h))
+    canvas.mouseReleaseEvent(mouse(QMouseEvent.MouseButtonRelease, 0.5 * w, 0.3 * h))
+    assert canvas.boxes == [pytest.approx((0.5, 0.3, 0.3, 0.5), abs=0.02)]
+
+
+def test_the_next_batch_starts_at_the_top(tmp_path):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from modules.teach import find
+    from modules.teach import review_window as rw
+    p = _detected_project(tmp_path)
+    find.from_detector(p, "wide thing")
+    window = rw.BoxReviewWindow(p.root, read_at=lambda *a: None)
+    try:
+        bar = window.scroll.verticalScrollBar()
+        bar.setRange(0, 500)
+        bar.setValue(400)
+        window.load_batch(window.record)
+        assert bar.value() == 0
+    finally:
+        window.close()
+
+
+def test_with_an_embedder_repeats_are_caught_across_footage(tmp_path):
+    from modules.teach import evidence, find
+    p = Project.create(str(tmp_path / "dup2"), OBJECTS)
+    p.add_class("thing")
+    _add_samples(p, [0, 0, 0])
+    for i, s in enumerate(p.samples):
+        s.source = f"excerpt {i}"                     # one scene cut into three excerpts
+    p.save()
+    evidence._save(p, {"model": "m", "samples": {
+        s.id: [{"timestamp": 1.0, "objects": ["wide"], "bboxes": [[0.1, 0.1, 0.2, 0.2]],
+                "confidences": [0.9]}] for s in p.samples}})
+    frame = np.zeros((36, 64, 3), np.uint8)
+
+    class Alike:                                      # the first two show the same thing
+        calls = 0
+
+        def images(self, frames):
+            Alike.calls += 1
+            return np.array([[1.0, 0.0]] if Alike.calls <= 2 else [[0.0, 1.0]])
+    result = find.from_detector(p, "wide", skip_similar=0.95, read_at=lambda *a: frame,
+                                embedder=Alike())
+    assert result["proposed"] == 2 and result["skipped_similar"] == 1
+
+
+def test_a_frame_asked_about_for_one_part_is_still_asked_for_another(tmp_path):
+    from modules.teach import evidence, find
+    p = Project.create(str(tmp_path / "parts"), OBJECTS)
+    p.add_class("front")
+    p.add_class("back")
+    _add_samples(p, [0])
+    evidence._save(p, {"model": "m", "samples": {
+        s.id: [{"timestamp": 1.0, "objects": ["front", "back"],
+                "bboxes": [[0.1, 0.1, 0.2, 0.2], [0.5, 0.5, 0.2, 0.2]],
+                "confidences": [0.9, 0.9]}] for s in p.samples}})
+    same = np.tile(np.linspace(0, 255, 64, dtype=np.uint8), (36, 1))
+    frame = lambda *a: np.dstack([same] * 3)                      # noqa: E731
+    assert find.from_detector(p, "front", "front", skip_similar=0.95, read_at=frame)["proposed"] == 1
+    second = find.from_detector(p, "back", "back", skip_similar=0.95, read_at=frame)
+    assert second["proposed"] == 1 and second["skipped_similar"] == 0

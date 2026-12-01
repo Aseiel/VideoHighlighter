@@ -83,7 +83,12 @@ def cmd_seed(args, root):
 
 
 def cmd_find(args, project):
-    from modules.teach.find import find
+    from modules.teach.find import find, from_detector
+    if getattr(args, "from_detector", None):
+        return from_detector(project, args.from_detector, args.as_class or "",
+                             min_confidence=args.min_confidence,
+                             skip_similar=args.skip_similar,
+                             embedder=make_embedder() if args.skip_similar else None)
     return find(project, make_detector(), make_embedder())
 
 
@@ -293,7 +298,14 @@ def cmd_boxes(args, project):
         return record or {"sheet": None, "message": "no boxes waiting"}
     if args.action == "verdict":
         return boxes.apply_verdicts(project, args.sheet, accept=args.accept or "",
-                                    reject=args.reject or "", accept_rest=args.accept_rest)
+                                    reject=args.reject or "", accept_rest=args.accept_rest,
+                                    fixed=boxes.parse_fixes(args.fix or ()),
+                                    empty=args.empty or "")
+    if args.action == "reopen":
+        number = args.sheet or boxes.last_answered_sheet(project)
+        if not number:
+            return {"error": "no answered box sheet to take back"}
+        return {"sheet": number, **boxes.reopen_sheet(project, number)}
     if args.action == "worklist":
         items = boxes.labeler_worklist(project)
         return {"to_label": items,
@@ -762,7 +774,16 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--class", dest="cls", required=True)
     s.add_argument("--description")
 
-    sub.add_parser("find", help="objects: look for seeded things in every sample")
+    s = sub.add_parser("find", help="objects: look for seeded things in every sample")
+    s.add_argument("--from-detector", dest="from_detector", metavar="CLASS",
+                   help="propose one box per sample from this class of the project's "
+                        "own detector (run detect first), to accept or fix")
+    s.add_argument("--as", dest="as_class", metavar="CLASS",
+                   help="with --from-detector: the class the proposals are for")
+    s.add_argument("--min-confidence", dest="min_confidence", type=float, default=0.3)
+    s.add_argument("--skip-similar", dest="skip_similar", type=float, default=0.0,
+                   help="with --from-detector: skip a frame whose CLIP picture is this "
+                        "alike (0..1, e.g. 0.95) to one already asked about")
 
     s = sub.add_parser("add-class", help="something to find")
     s.add_argument("name")
@@ -820,7 +841,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--accept-rest", action="store_true", dest="accept_rest")
 
     s = sub.add_parser("boxes", help="object projects: boxes on accepted samples")
-    s.add_argument("action", choices=["propose", "review", "verdict", "worklist", "import"])
+    s.add_argument("action", choices=["propose", "review", "verdict", "reopen", "worklist",
+                                      "import"])
     s.add_argument("files", nargs="*")
     s.add_argument("--sheet", type=int)
     s.add_argument("--size", type=int, default=20)
@@ -829,6 +851,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--accept-rest", action="store_true", dest="accept_rest")
     s.add_argument("--accept-all", action="store_true", dest="accept_all",
                    help="import: the labeller's points are already checked")
+    s.add_argument("--empty",
+                   help="verdict: tiles whose frame shows nothing to box (kept as empty frames)")
+    s.add_argument("--fix", action="append",
+                   help="verdict: N=x,y,w,h, the box tile N should have had "
+                        "(fractions of the frame; repeatable)")
     s.add_argument("--window", action="store_true",
                    help="review: by clicking, in a window, instead of a sheet image")
 

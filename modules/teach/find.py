@@ -30,10 +30,11 @@ from modules.teach import cutoff
 from modules.teach import embed as embed_mod
 from modules.teach import scoring
 from modules.teach.boxes import (
-    MIN_AREA, _normalise, _read_at, crop_vectors, frame_times, seeded, shrink, store,
+    DETECTOR_SOURCE, FIXED_SOURCE, MIN_AREA, _normalise, _read_at, crop_vectors,
+    frame_times, seeded, shrink, store,
 )
 from modules.teach.project import ACCEPTED, AUTO_BOX, OBJECTS, PENDING, Project
-from modules.vision.label_store import LabelledBox, LabelStore
+from modules.vision.label_store import REJECTED, LabelledBox, LabelStore
 
 FOUND = "found"
 REGIONS_FILE = "regions.json"
@@ -172,7 +173,9 @@ def settle(project: Project, labels: LabelStore) -> dict:
     by_path = {s.path: s for s in project.samples}
     accepted = taken_back = 0
     for box in labels.boxes:
-        if box.source != FOUND:
+        # A proposal answered on a box sheet: found here, taken from the
+        # project's detector, or either of those pulled into shape.
+        if box.source not in (FOUND, DETECTOR_SOURCE, FIXED_SOURCE):
             continue
         sample = by_path.get(box.video)
         if sample is None:
@@ -193,6 +196,107 @@ def settle(project: Project, labels: LabelStore) -> dict:
             sample.decided_by = "boxes"          # a person has now seen it
     project.save()
     return {"accepted": accepted, "taken_back": taken_back}
+
+
+def frame_signature(frame) -> np.ndarray:
+    """A small grey thumbnail, zero-mean and unit-length: two frames whose
+    signatures' dot product is near 1 look the same at a glance."""
+    import cv2
+    grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    small = cv2.resize(grey, (32, 18), interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+    small -= small.mean()
+    norm = float(np.linalg.norm(small))
+    return small / norm if norm else small
+
+
+def from_detector(project: Project, detector_class: str, class_name: str = "", *,
+                  min_confidence: float = 0.3, skip_similar: float = 0.0,
+                  read_at: Optional[Callable] = None, embedder=None) -> dict:
+    """One proposed box per undecided sample, from a class the project's own
+    detector already finds (``detect``): its most confident box, at the frame
+    it was most confident in.
+
+    For a class that is a narrower or tighter version of something the
+    detector already boxes: the detector's box is the starting point, and
+    each proposal is a question on a box sheet, to accept, pull into shape
+    (``fixed``), mark as showing nothing, or reject.
+
+    ``skip_similar`` (0..1, e.g. 0.95): a proposal whose frame looks like one
+    already asked about is not asked; the sample stays undecided. 0 asks
+    every sample. With an ``embedder`` (CLIP) frames are compared by what they
+    show, across the whole project: one scene cut into several excerpts is
+    caught too. Without one, a grey thumbnail is compared within the same
+    footage only, which sees people moving as a different picture and misses
+    most repeats (measured: same-scene tiles 0.4-0.8 by thumbnail, 0.95-0.97
+    by CLIP, different scenes below 0.93).
+    """
+    from modules.teach import evidence
+    read_at = read_at or _read_at
+    if project.task != OBJECTS:
+        raise ValueError("from_detector is for object projects")
+    names = project.class_names()
+    class_name = class_name or (names[0] if len(names) == 1 else "")
+    if class_name not in names:
+        raise ValueError(f"say which class to propose for: one of {', '.join(names)}")
+    data = evidence.load(project)
+    if not data.get("samples"):
+        raise ValueError("no detections yet: run detect first")
+    labels = store(project)
+    # A sample already asked about: a box waiting or answered, or a detector
+    # box someone turned down (asking again would only repeat the question).
+    have = {(b.video, b.class_name) for b in labels.boxes
+            if b.verdict != REJECTED or b.source == DETECTOR_SOURCE}
+    added = without = similar = 0
+    seen: dict = {}                       # scope -> signatures already asked about
+
+    def signature(frame):
+        if embedder is None:
+            return frame_signature(frame)
+        from modules.teach.embed import unit
+        return unit(embedder.images([frame]))[0]
+
+    def scope(source: str) -> str:
+        return "" if embedder is not None else source
+    if skip_similar:
+        by_path = {s.path: s.source for s in project.samples}
+        for b in labels.boxes:
+            # this class only: the same frame asked about for another part is
+            # not a repeat of this question
+            if (b.source in (DETECTOR_SOURCE, FIXED_SOURCE) and b.video in by_path
+                    and b.class_name == class_name):
+                frame = read_at(b.video, b.time)
+                if frame is not None:
+                    seen.setdefault(scope(by_path[b.video]), []).append(signature(frame))
+    for sample in project.samples:
+        if sample.verdict != PENDING or (sample.path, class_name) in have:
+            continue
+        best = None
+        for entry in data["samples"].get(sample.id) or []:
+            for name, box, conf in zip(entry.get("objects") or [], entry.get("bboxes") or [],
+                                       entry.get("confidences") or []):
+                if name == detector_class and conf >= min_confidence and (
+                        best is None or conf > best[0]):
+                    best = (float(conf), float(entry["timestamp"]), tuple(box))
+        if best is None:
+            without += 1
+            continue
+        if skip_similar:
+            frame = read_at(sample.path, best[1])
+            if frame is not None:
+                mine_now = signature(frame)
+                mine = seen.setdefault(scope(sample.source), [])
+                if any(float(mine_now @ other) >= skip_similar for other in mine):
+                    similar += 1
+                    continue
+                mine.append(mine_now)
+        labels.add(LabelledBox(video=sample.path, time=best[1], class_name=class_name,
+                               box=best[2], source=DETECTOR_SOURCE,
+                               confidence=round(best[0], 4), verdict=PENDING))
+        added += 1
+    labels.save()
+    return {"proposed": added, "samples_without": without, "skipped_similar": similar,
+            "from": detector_class,
+            "class": class_name, "questions": len(store(project).pending())}
 
 
 def find(project: Project, detector, embedder, *, read_at: Optional[Callable] = None,
