@@ -43,6 +43,16 @@ checklist must be confirmed before `hub.release_the_kraken` clears an upload.
 Don't add a field or file that could carry frames, crops, clips, audio or paths.
 `model_hub/` is kept identical to the Pro edition's copy.
 
+## Live capture
+
+View > Live capture runs a YOLOX model on OBS's program output while OBS
+records and saves what it saw onto the recording (`<video>_capture.json`, the
+CAPTURE lane). Its window and modules (`modules/ui/capture_window.py`,
+`modules/capture/`, `video_ai_editor/capture_lane.py`,
+`modules/ui/capture_import.py`, `npu_obs/`) are kept identical to the Pro
+edition's copies, which extend the window by subclassing it; change them here
+and there together.
+
 ## Never rewrite this repo's history
 
 This repo takes pull requests from outside the project, and a contributor's

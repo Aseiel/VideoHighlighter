@@ -106,6 +106,7 @@ class SignalLabelPanel(QWidget):
         "TRANSCRIPT":     lambda scene: scene._nav_timestamps_transcript(),
         "VISUAL SEARCH":  lambda scene: scene._nav_timestamps_visual_search(),
         "EXPRESSIONS":    lambda scene: scene._nav_timestamps_expressions(),
+        "CAPTURE":        lambda scene: scene._nav_timestamps_capture(),
         "EVENTS":        lambda scene: scene._nav_timestamps_events(),
     }
 
@@ -3405,6 +3406,9 @@ class SignalTimelineWindow(QMainWindow):
         lay.addLayout(self._make_analyze_row(
             "transcript", "Transcript", "Transcribe speech with Whisper",
             extra=tr_extra))
+        # Spans a live capture saw while OBS recorded this file.
+        from modules.ui.capture_import import make_capture_row
+        lay.addLayout(make_capture_row(self))
 
         hint = QLabel("Runs one pass on this video and folds it into the cache. "
                       "Advanced settings live in the main window.")

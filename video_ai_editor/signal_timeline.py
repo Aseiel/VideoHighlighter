@@ -151,6 +151,12 @@ class SignalTimelineScene(QGraphicsScene):
         #                                  a single unread frame is not a cut
         self._load_expressions()
 
+        # ── Capture — spans an npu_obs capture saw while OBS recorded this
+        #    file, or a scan of it, from `<video>_capture.json`
+        #    (video_ai_editor/capture_lane.py). Its own file.
+        from video_ai_editor.capture_lane import CaptureLane
+        self.capture_lane = CaptureLane(self.video_path)
+
         # Define logical groups (order matters). Events lead, because that is
         # where they are drawn — directly beneath the waveform, see
         # build_timeline. A panel that lists rows in a different order than the
@@ -158,6 +164,7 @@ class SignalTimelineScene(QGraphicsScene):
         # is the one job the panel has.
         self.group_order = [
             ('events', [f"Event: {e}" for e in self.event_types]),
+            ('capture', ['Capture']),
             ('transcript', ['Transcript']),
             ('actions', [f"Action: {a}" for a in self.action_types]),
             ('objects', [f"Object: {o}" for o in self.object_classes]),
@@ -648,6 +655,7 @@ class SignalTimelineScene(QGraphicsScene):
             'transcript': self._nav_timestamps_transcript,
             'visual_search': self._nav_timestamps_visual_search,
             'expressions': lambda: self.expressions,
+            'capture': lambda: self.capture_lane.has_spans(),
             # NOT _nav_timestamps_events: that honours visible_events, so hiding
             # every event would make the layer report "no detections", get
             # switched off automatically, and be labelled as having no data. This
@@ -685,6 +693,15 @@ class SignalTimelineScene(QGraphicsScene):
                 starts.append(t)
             last = t
         return starts
+
+    def _nav_timestamps_capture(self):
+        return self.capture_lane.nav_timestamps()
+
+    def set_capture(self, rebuild=True):
+        """Re-read the captured spans (after an import or a removal)."""
+        self.capture_lane.reload()
+        if rebuild:
+            self.build_timeline()
 
     def _nav_timestamps_events(self):
         """Timestamps of currently-visible composed events, so ◀ ▶ navigation and
@@ -970,6 +987,9 @@ class SignalTimelineScene(QGraphicsScene):
         if self.visible_layers.get('events', True) and self.event_types:
             current_y = self.draw_events_layer(current_y)
 
+        # Captured spans: what a detector saw while the file was recorded.
+        if self.visible_layers.get('capture', True) and self.capture_lane.has_spans():
+            current_y = self.capture_lane.draw(self, current_y)
 
         # Draw other layers
         # Layer 1: Transcript. Special-cased vs other layers: when toggled off

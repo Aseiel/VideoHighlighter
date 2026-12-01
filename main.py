@@ -3344,6 +3344,12 @@ class VideoHighlighterGUI(QWidget):
 
         self.setLayout(root)
         root.setMenuBar(build_menu_bar(self))
+        try:
+            # View > Live capture: objects detected on OBS recordings.
+            from modules.ui.capture_window import install_menu_entry as install_capture
+            install_capture(root.menuBar(), self)
+        except Exception as e:  # noqa: BLE001 - a missing extra must not stop the window
+            print(f"⚠️ Live capture window unavailable: {e}")
 
         self.setup_label_completers()
         self.status_timer = QTimer()
