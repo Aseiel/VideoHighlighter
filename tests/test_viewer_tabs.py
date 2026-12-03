@@ -74,6 +74,20 @@ def test_leaving_a_tab_pauses_its_video(app, tabs):
     assert tabs.windowTitle() == "Signal Timeline - b.mp4"
 
 
+def test_leaving_a_tab_stops_its_thumbnails_and_the_front_one_decodes(app, tabs, monkeypatch):
+    from video_ai_editor import thumbnail_cache as tc
+    calls = []
+    monkeypatch.setattr(tc, "set_video_paused",
+                        lambda path, paused: calls.append((os.path.basename(path), paused)) or 0)
+    a, b = _Viewer("a.mp4"), _Viewer("b.mp4")
+    tabs.show_viewer(a)
+    tabs.show_viewer(b)
+    tabs.show_viewer(a)
+    app.processEvents()
+    assert ("a.mp4", True) in calls and ("b.mp4", True) in calls   # each was hidden once
+    assert calls[-1] == ("a.mp4", False)                           # back in front: decoding
+
+
 def test_the_front_tab_is_announced(app, tabs):
     seen = []
     tabs.current_changed.connect(seen.append)

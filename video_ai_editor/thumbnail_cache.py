@@ -15,6 +15,7 @@ Disk cache lives under ./cache/thumbnails/<video_hash>/ and survives restarts.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import itertools
 import re
 import os
@@ -22,7 +23,9 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty, PriorityQueue
 
@@ -69,7 +72,77 @@ FFMPEG_MIN_LONG_EDGE = 2600
 # frame (0.52s → 0.90s) and the memory in flight. A shared ceiling is the only
 # way to bound it, because neither cache knows about the other.
 MAX_CONCURRENT_EXTRACTIONS = 4
-_extraction_slots = threading.Semaphore(MAX_CONCURRENT_EXTRACTIONS)
+
+
+class _ExtractionGate:
+    """The process-wide ceiling on extractions, handed out most urgent first.
+
+    A plain semaphore gave a slot to whichever worker asked first, and every
+    cache in the process asks: each open viewer has two caches with three
+    workers each. With seven viewers opened from a report, the filmstrip on
+    screen got roughly a seventh of the decoding while hidden tabs worked
+    through their prefetch, and a long film's strip took minutes to fill.
+    Waiters are ordered by the priority their cache queued the frame with
+    (hover, then on screen, then prefetch), with a sequence number keeping
+    equals in arrival order: the decoder's _Turnstile with n turns, not one.
+    """
+
+    def __init__(self, slots: int):
+        self._condition = threading.Condition()
+        self._free = slots
+        self._waiting: list = []
+        self._sequence = itertools.count()
+
+    def acquire(self, priority: int) -> None:
+        with self._condition:
+            ticket = (priority, next(self._sequence))
+            heapq.heappush(self._waiting, ticket)
+            while self._free <= 0 or self._waiting[0] != ticket:
+                self._condition.wait()
+            heapq.heappop(self._waiting)
+            self._free -= 1
+            if self._free > 0 and self._waiting:
+                self._condition.notify_all()     # the next in line may go too
+
+    def release(self) -> None:
+        with self._condition:
+            self._free += 1
+            self._condition.notify_all()
+
+    @contextmanager
+    def slot(self, priority: int):
+        self.acquire(priority)
+        try:
+            yield
+        finally:
+            self.release()
+
+
+_extraction_gate = _ExtractionGate(MAX_CONCURRENT_EXTRACTIONS)
+
+# Every live cache, so a viewer's tab can stop the caches of its video without
+# knowing where in the viewer they live (see set_video_paused).
+_live_caches: "weakref.WeakSet[ThumbnailCache]" = weakref.WeakSet()
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def set_video_paused(video_path: str, paused: bool) -> int:
+    """Pause or resume every thumbnail cache of one video; returns how many.
+
+    A hidden viewer tab kept extracting: its player was paused, its workers
+    were not, and they took slots from the tab in front. Paused, a cache drops
+    what it had queued and queues nothing new. Resumed, the next repaint asks
+    again for what is actually on screen; frames already decoded are on disk.
+    """
+    n = 0
+    for cache in list(_live_caches):
+        if _same_file(cache.video_path, video_path):
+            cache.set_paused(paused)
+            n += 1
+    return n
 
 # Try the CPU before the GPU for thumbnails. `-skip_frame nokey` means exactly
 # one intra frame is ever decoded, which a CPU does about as fast as a GPU can
@@ -125,6 +198,9 @@ class ThumbnailCache(QObject):
     # Public: main thread, carries the final QPixmap
     thumbnail_ready = Signal(float, int, QPixmap)
 
+    # Taking work unless a hidden viewer tab says otherwise (set_paused).
+    _paused = False
+
     def __init__(
         self,
         video_path: str,
@@ -175,6 +251,7 @@ class ThumbnailCache(QObject):
         self._seq = itertools.count()
         self._lock = threading.Lock()
         self._stopped = False
+        self._paused = False         # see set_paused / set_video_paused
         # (hwaccel, message) pairs already reported, so a decoder that fails on
         # every frame is explained once rather than a thousand times.
         self._reported_failures: set = set()
@@ -218,8 +295,25 @@ class ThumbnailCache(QObject):
             )
             t.start()
             self._workers.append(t)
+        _live_caches.add(self)
 
     # ── Public API ────────────────────────────────────────────────────────
+
+    def set_paused(self, paused: bool) -> None:
+        """Stop or restart taking work. Paused drops everything queued: what
+        was wanted while the viewer was in front is not what it will show when
+        it comes back, and the repaint then re-requests the right frames."""
+        self._paused = bool(paused)
+        if not self._paused:
+            return
+        with self._lock:
+            self._pending.clear()
+            self._within.clear()
+        while True:
+            try:
+                self._queue.get_nowait()
+            except Empty:
+                break
 
     def request(self, time_seconds: float, height_px: int,
                 priority: int = PRIORITY_VISIBLE,
@@ -264,7 +358,10 @@ class ThumbnailCache(QObject):
                 self._mem_near.add(key)
                 return pix
 
-        # 3. Miss → queue extraction (or promote an already-queued one)
+        # 3. Miss → queue extraction (or promote an already-queued one), unless
+        # the viewer is hidden: its repaint will ask again when it is in front.
+        if self._paused:
+            return self._mem.get(key)
         with self._lock:
             if key in self._active:
                 return self._mem.get(key)  # a worker is already extracting it
@@ -314,6 +411,7 @@ class ThumbnailCache(QObject):
     def stop(self):
         """Stop the worker threads. Call on app shutdown."""
         self._stopped = True
+        _live_caches.discard(self)
         reader, self._reader = getattr(self, "_reader", None), None
         if reader is not None:
             # On its own thread: closing waits for a frame in flight, and
@@ -466,6 +564,11 @@ class ThumbnailCache(QObject):
                     continue
                 if self._stopped:
                     break
+                if self._paused:
+                    with self._lock:
+                        self._pending.pop(key, None)
+                        self._within.pop(key, None)
+                    continue
 
                 # Claim the key, skipping stale entries. A key is stale if it's
                 # already been extracted (gone from _pending) or a higher-priority
@@ -482,7 +585,13 @@ class ThumbnailCache(QObject):
                 try:
                     cap = self._extract_one(key, cap, priority, within)
                 except Exception as e:
-                    print(f"⚠️ ThumbnailCache extract failed: {e}")
+                    # A log line that cannot be printed (a console without
+                    # UTF-8) must not kill the worker: with all three gone, the
+                    # cache never fills again and the strip waits forever.
+                    try:
+                        print(f"⚠️ ThumbnailCache extract failed: {e}")
+                    except Exception:  # noqa: BLE001
+                        pass
                 finally:
                     with self._lock:
                         self._active.discard(key)
@@ -522,9 +631,9 @@ class ThumbnailCache(QObject):
                                worker=threading.current_thread().name,
                                rss_mb=_memory_mb())
         started = time.monotonic()
-        # The process-wide ceiling. Taken around the decode only, so a worker
-        # waiting for a slot is not holding one.
-        with _extraction_slots:
+        # The process-wide ceiling, most urgent first. Taken around the decode
+        # only, so a worker waiting for a slot is not holding one.
+        with _extraction_gate.slot(priority):
             try:
                 cap = self._extract_one_frame(key, out_path, cap, priority, within)
             finally:

@@ -24,8 +24,27 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 GEOMETRY_KEY = "viewer_tabs/geometry"
 
 
+def _set_thumbnails_paused(viewer, paused: bool) -> None:
+    """Stop or restart the thumbnail decoding of one viewer's video.
+
+    A hidden tab's filmstrips kept decoding after its player paused, sharing
+    the process's few extraction slots with the tab in front -- with several
+    viewers open from a report, the strip on screen took minutes to fill.
+    """
+    path = getattr(viewer, "video_path", None)
+    if not path:
+        return
+    try:
+        from .thumbnail_cache import set_video_paused
+        set_video_paused(str(path), paused)
+    except Exception:  # noqa: BLE001 - thumbnails are a nicety; tabs still switch
+        pass
+
+
 def pause(viewer) -> None:
-    """Stop a viewer playing, the source video and the edit alike."""
+    """Stop a viewer playing, the source video and the edit alike, and stop
+    its filmstrips decoding while it is out of sight."""
+    _set_thumbnails_paused(viewer, True)
     try:
         if getattr(viewer, "_edit_playback_active", False):
             viewer._pause_edit_playback()
@@ -104,6 +123,7 @@ class ViewerTabs(QMainWindow):
             pause(self._front)
         self._front = viewer
         if viewer is not None:
+            _set_thumbnails_paused(viewer, False)   # its repaint asks for what shows
             self.setWindowTitle(viewer.windowTitle() or "Signal Timeline")
         self.current_changed.emit(viewer)
 
