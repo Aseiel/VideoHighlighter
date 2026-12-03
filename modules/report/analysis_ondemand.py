@@ -602,7 +602,11 @@ def _cache_files(video_path: str):
 
     cache_dir = Path("./cache")
     cache_dir.mkdir(exist_ok=True)
-    video_hash = VideoAnalysisCache()._get_video_hash(video_path)
+    # Static hash: do NOT build a VideoAnalysisCache here. paths() calls this on
+    # every file-watcher tick (several times per LiveReload._check), and
+    # constructing the cache each time floods the UI thread — enough to starve a
+    # Bluetooth audio callback while scrubbing. The hash needs no instance.
+    video_hash = VideoAnalysisCache._get_video_hash(video_path)
     if not video_hash:
         return "", []
     return video_hash, sorted(cache_dir.glob(f"{video_hash}*.cache.json"))

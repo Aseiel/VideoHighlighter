@@ -295,29 +295,21 @@ class VideoAnalysisCache:
         enable_highlight_cache: bool = True,
         max_highlight_versions: int = 10,
     ):
-        print(f"\n🔧 [DEBUG] VideoAnalysisCache.__init__")
-        print(f"  - cache_dir: {cache_dir}")
-        print(f"  - enable_highlight_cache: {enable_highlight_cache}")
-        
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        print(f"  ✓ Cache directory: {self.cache_dir.absolute()}")
 
         self.max_cache_size = int(max_cache_size_mb) * 1024 * 1024
         self.enable_highlight_cache = bool(enable_highlight_cache)
         self.max_highlight_versions = int(max_highlight_versions)
-        
+
         # Initialize base_cache as self reference
         self.base_cache = self
-        print(f"  ✓ Initialized base_cache = self")
 
         self._lock = threading.RLock()
-        print(f"  ✓ Created thread lock")
 
         # enhanced directory structure
         (self.cache_dir / "highlights").mkdir(exist_ok=True)
         (self.cache_dir / "temp").mkdir(exist_ok=True)
-        print(f"  ✓ Created subdirectories: highlights/, temp/")
 
         self.stats = {
             "hits": 0,
@@ -326,12 +318,11 @@ class VideoAnalysisCache:
             "highlight_hits": 0,
             "highlight_misses": 0,
         }
-        print(f"  ✓ Initialized stats")
-        print(f"🔧 [DEBUG] __init__ complete\n")
 
     # ---------- hashing / paths ----------
 
-    def _get_video_hash(self, video_path: str) -> str:
+    @staticmethod
+    def _get_video_hash(video_path: str) -> str:
         video_path = Path(video_path)
         if not video_path.exists():
             raise FileNotFoundError(f"Video file not found: {video_path}")
