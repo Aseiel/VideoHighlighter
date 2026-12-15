@@ -92,6 +92,7 @@ def _write_transcript_sidecar(video_path: str, segments: list, *,
         from modules.audio.transcript_srt import create_enhanced_transcript
         with open(path, "w", encoding="utf-8") as f:
             f.write(create_enhanced_transcript(segments))
+        log(f"✅ Transcript saved: {path}")
     except Exception as e:
         log(f"⚠️ Could not write transcript sidecar: {e}")
 

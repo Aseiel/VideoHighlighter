@@ -2085,6 +2085,14 @@ class VideoHighlighterGUI(QWidget):
 
         # (Search keywords moved to the Basic Settings tab — a common highlight
         # signal, editable without opening this tab.)
+        # The same run as Transcribe in Scoring Points, beside the language and
+        # model it uses. Works with "Use transcript" off: that box is about
+        # full runs.
+        transcript_form.addRow("", self._make_analyze_button(
+            "transcript", "Make transcript",
+            "Transcribe every video in the list to a _transcript.txt "
+            "sidecar and cache it (uses the model/language in the "
+            "Transcript tab). No highlights are cut."))
         transcript_group.setLayout(transcript_form)
         transcript_layout.addWidget(transcript_group)
 

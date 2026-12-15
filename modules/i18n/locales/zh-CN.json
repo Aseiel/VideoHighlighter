@@ -901,6 +901,7 @@
   "MOTION PEAKS": "运动峰值",
   "Make each run of overlapping clips one clip covering all of it": "将每组相互重叠的剪辑合并为一个覆盖全部范围的剪辑",
   "Make subtitles": "生成字幕",
+  "Make transcript": "生成转写文本",
   "Manually pick a .cache.json file": "手动选择 .cache.json 文件",
   "Max": "最大",
   "Medium (balanced)": "中（均衡）",

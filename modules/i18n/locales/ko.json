@@ -901,6 +901,7 @@
   "MOTION PEAKS": "움직임 피크",
   "Make each run of overlapping clips one clip covering all of it": "겹치는 클립 묶음을 각각 전체를 덮는 하나의 클립으로 합치기",
   "Make subtitles": "자막 만들기",
+  "Make transcript": "받아쓰기 만들기",
   "Manually pick a .cache.json file": ".cache.json 파일 직접 선택",
   "Max": "최대",
   "Medium (balanced)": "중 (균형)",

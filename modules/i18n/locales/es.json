@@ -901,6 +901,7 @@
   "MOTION PEAKS": "PICOS DE MOVIMIENTO",
   "Make each run of overlapping clips one clip covering all of it": "Convierte cada grupo de clips superpuestos en un solo clip que lo cubra entero",
   "Make subtitles": "Crear subtítulos",
+  "Make transcript": "Crear transcripción",
   "Manually pick a .cache.json file": "Elegir manualmente un archivo .cache.json",
   "Max": "Máx.",
   "Medium (balanced)": "Mediano (equilibrado)",

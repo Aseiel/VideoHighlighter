@@ -278,6 +278,23 @@ class TestCachedTranscriptHelper:
         assert called == [1]
 
 
+class TestMakeTranscript:
+    """The button in Transcript Settings (and Transcribe in Scoring Points)."""
+
+    def test_it_writes_the_txt_beside_the_video_and_says_where(
+            self, cache, monkeypatch, tmp_path):
+        import modules.audio.transcript as tr_mod
+        monkeypatch.setattr(tr_mod, "get_transcript_segments",
+                            lambda *a, **k: SEGMENTS)
+        said = []
+        aod.run_transcript(str(tmp_path / "movie.mp4"), language="en",
+                           log=said.append)
+        txt = tmp_path / "movie_transcript.txt"
+        text = txt.read_text(encoding="utf-8")
+        assert "first line" in text and "second line" in text
+        assert any(str(txt) in line for line in said)
+
+
 class TestForceReprocessReachesTheRunner:
     """"Force reprocess (ignore cache)" used to stop at the full pipeline run:
     Make subtitles never passed it on, so it always reused the cached
