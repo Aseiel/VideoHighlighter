@@ -200,6 +200,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 ; folder), so nothing of the user's goes with it.
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+; Before 0.16.0 the Start menu got a folder with the app and its uninstaller.
+Type: files; Name: "{group}\*{#AppName}*.lnk"
+Type: dirifempty; Name: "{group}"
 
 [Files]
 Source: "7zr.exe"; Flags: dontcopy
@@ -207,9 +210,10 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 ; Skipped when the NVIDIA pack is already installed (Setup run again over it).
 Source: "{#CpuPackDir}\*"; DestDir: "{app}\packs\torch-cpu"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedCpuPack
 
+; One Start menu entry, not a folder. Uninstalling is right-click > Uninstall on
+; it, or Windows' Installed apps.
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]

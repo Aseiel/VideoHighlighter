@@ -125,9 +125,15 @@ Source: "{#EmbeddedArchive}"; DestDir: "{tmp}"; Flags: nocompression deleteafter
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"
 
+[InstallDelete]
+; Before 0.16.0 the Start menu got a folder with the app and its uninstaller.
+Type: files; Name: "{group}\*{#AppName}*.lnk"
+Type: dirifempty; Name: "{group}"
+
+; One Start menu entry, not a folder. Uninstalling is right-click > Uninstall on
+; it, or Windows' Installed apps.
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
