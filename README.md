@@ -73,7 +73,8 @@ and re-running costs milliseconds.
 in two and run across two graphics cards in two computers on your LAN. Qwen3.8-27B,
 which neither an Arc B580 nor an Arc A750 can hold alone, answers at 14.6 tokens a
 second through the app's LM Studio backend — llama.cpp's own split of the same model
-managed 4.2.
+managed 4.2. [Qwen 4 35B](docs/SPLIT-QWEN4.md), with some of its experts in RAM, writes 26 tokens a
+second under OpenVINO or 37 under a patched llama.cpp.
 
 ## Preview
 
@@ -119,6 +120,7 @@ Portable builds, GPU setup, where it writes, and fixing an oversized UI:
 | [Intel GPU](docs/INTEL-GPU.md) · [AMD GPU](docs/AMD-GPU.md) · [Apple GPU](docs/MAC-GPU.md) | Vendor-specific acceleration |
 | [Remote ollama](docs/OLLAMA-REMOTE.md) | Run the local LLM on another box on your LAN |
 | [One model, two PCs](docs/SPLIT-LLM.md) | Split a local LLM too big for either card across two PCs |
+| [Qwen 4 35B on two PCs](docs/SPLIT-QWEN4.md) | The same with experts in RAM, under OpenVINO or llama.cpp |
 
 ## Pro edition
 

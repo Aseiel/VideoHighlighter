@@ -1,0 +1,2 @@
+# build.ps1 applies it to llama.cpp, whose files have LF: a patch checked out with CRLF does not fit.
+*.patch text eol=lf

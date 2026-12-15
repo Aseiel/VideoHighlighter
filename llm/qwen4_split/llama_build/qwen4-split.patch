@@ -1,0 +1,143 @@
+diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
+index b13a81a..fd81742 100644
+--- a/src/llama-batch.cpp
++++ b/src/llama-batch.cpp
+@@ -1276,6 +1276,9 @@ size_t llama_batch_ext_select_n_embd_inp(llama_context_type ctx_type, llm_arch a
+ }
+ 
+ size_t llama_batch_ext_select_n_embd_state(llama_context_type ctx_type, const llama_hparams & hparams) {
++    if (hparams.vh_part == 2) {
++        return hparams.n_embd_out();   // split: the last layers read the first layers' streams
++    }
+     if (ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+         return hparams.n_embd_out();
+     }
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index bc93fe5..353a12a 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -389,6 +389,11 @@ struct llama_hparams {
+     // 0 = full rank (DeepSeek-V4)
+     uint32_t hc_low_rank = 0;
+ 
++    // split: this file holds only a part of the model's layers (0 = all of them)
++    //   1: the first layers - the graph ends at the hyper-connection streams (h_nextn), no output head
++    //   2: the last layers  - the graph starts from those streams (batch state embeddings), no word embeddings
++    uint32_t vh_part = 0;
++
+     // scale of the hyper-connection post gate (DeepSeek-V4 hardcodes 2.0)
+     float    hc_magnitude = 0.0f;
+ 
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 215b78a..14e1548 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -23,7 +23,23 @@ static void qwen4exp_require_arr_len(llama_model_loader & ml, llm_kv kid, uint32
+     }
+ }
+ 
++// split: the streams another PC's first layers computed, the input of the last layers
++class qwen4exp_input_streams : public llm_graph_input_i {
++public:
++    void set_input(const llama_ubatch * ubatch) override {
++        GGML_ASSERT(ubatch->embd_state && "the last layers need the first layers' streams");
++        ggml_backend_tensor_set(h, ubatch->embd_state, 0, ggml_nbytes(h));
++    }
++
++    bool can_reuse(const llm_graph_params & params) override {
++        return h && h->ne[1] == params.ubatch.n_tokens;
++    }
++
++    ggml_tensor * h = nullptr; // F32 [n_embd*hc, n_tokens]
++};
++
+ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
++    ml.get_key(std::string("qwen4exp.vh_part"), hparams.vh_part, false);
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all, false);
+     ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp, false);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
+@@ -183,16 +199,23 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+     const int trunk_flags = nf.trunk;
+     const int mtp_flags   = nf.mtp;
+ 
+-    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, 0);
++    const bool has_start = hparams.vh_part != 2;
++    const bool has_head  = hparams.vh_part != 1;
++
++    if (has_start) {
++        tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, 0);
++    }
+ 
+     // there is no output_norm: the final hyper-connection mixer carries it
+     // the gammas load as [n_embd, hc] so the grouped norm multiplies them without a graph reshape
+-    hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { n_embd, hc }, trunk_flags | TENSOR_ALLOW_RESHAPE);
+-    hc_head_down = create_tensor(tn(LLM_TENSOR_HC_HEAD_DOWN, "weight"), { hc_dim, hc_lr }, trunk_flags);
+-    hc_head_up   = create_tensor(tn(LLM_TENSOR_HC_HEAD_UP,   "weight"), { hc_lr, hc_dim }, trunk_flags);
++    if (has_head) {
++        hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { n_embd, hc }, trunk_flags | TENSOR_ALLOW_RESHAPE);
++        hc_head_down = create_tensor(tn(LLM_TENSOR_HC_HEAD_DOWN, "weight"), { hc_dim, hc_lr }, trunk_flags);
++        hc_head_up   = create_tensor(tn(LLM_TENSOR_HC_HEAD_UP,   "weight"), { hc_lr, hc_dim }, trunk_flags);
+ 
+-    output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab }, TENSOR_NOT_REQUIRED);
+-    if (output == NULL) {
++        output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab }, has_start ? TENSOR_NOT_REQUIRED : 0);
++    }
++    if (has_head && output == NULL) {
+         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, TENSOR_DUPLICATED);
+     }
+ 
+@@ -482,9 +505,12 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         ggml_build_forward_expand(gf, ple_emb);
+     }
+ 
+-    ggml_tensor * inpL = build_inp_embd(model.tok_embd);
+-    cb(inpL, "model.input_embed", -1);
+-    ggml_build_forward_expand(gf, inpL);
++    ggml_tensor * inpL = nullptr;
++    if (hparams.vh_part != 2) {
++        inpL = build_inp_embd(model.tok_embd);
++        cb(inpL, "model.input_embed", -1);
++        ggml_build_forward_expand(gf, inpL);
++    }
+ 
+     // the QSA layers share one set of k-pool inputs
+     // the CUDA lightning indexer takes 32 or 64 heads, QSA has a few, so it scores with plain ops
+@@ -494,12 +520,21 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     }
+ 
+     ggml_tensor * inp_pos     = build_inp_pos();
+-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+-
+-    // the wide residual starts as hc identical copies of the embedding
+-    ggml_tensor * res_hc = ggml_repeat_4d(ctx0,
+-            ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
+-            n_embd, hc, n_tokens, 1);
++    ggml_tensor * inp_out_ids = hparams.vh_part == 1 ? nullptr : build_inp_out_ids();
++
++    ggml_tensor * res_hc = nullptr;
++    if (hparams.vh_part == 2) {
++        auto inp_h = std::make_unique<qwen4exp_input_streams>();
++        inp_h->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd*hc, n_tokens);
++        ggml_set_input(inp_h->h);
++        res_hc = ggml_reshape_3d(ctx0, inp_h->h, n_embd, hc, n_tokens);
++        res->add_input(std::move(inp_h));
++    } else {
++        // the wide residual starts as hc identical copies of the embedding
++        res_hc = ggml_repeat_4d(ctx0,
++                ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
++                n_embd, hc, n_tokens, 1);
++    }
+     cb(res_hc, "hc_init", -1);
+     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
+     ggml_build_forward_expand(gf, res_hc);
+@@ -567,6 +602,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     cb(res->t_h_nextn, "h_nextn", -1);
+     ggml_build_forward_expand(gf, res->t_h_nextn);
+ 
++    if (hparams.vh_part == 1) {
++        return;     // another PC has the remaining layers and the output head
++    }
++
+     if (crop_after_nextn(inp_out_ids)) {
+         res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
+         res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
