@@ -851,8 +851,8 @@ jobs:
             --copy-metadata regex \
             main.py
       - name: Strip what the app never loads
-        # The Windows build's step, which the mac build never had: Qt WebEngine
-        # (Chromium) and OpenVINO's readers for formats the app never opens.
+        # As on Windows: Qt's PDF and QML-only libraries, and here OpenVINO's
+        # readers for formats the app never opens. Qt WebEngine stays (Report tab).
         # Before signing, since removing files breaks a signature. The report
         # lists where the rest of the size is.
         run: python tools/strip_bundle.py dist/VideoHighlighter.app --report 4

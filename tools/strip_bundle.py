@@ -9,11 +9,14 @@ patterns are listed separately. ``--report N`` then prints where the rest of
 the bundle's size is, grouped by the first N path components, and the largest
 files.
 
-PyInstaller's PySide6 hooks collect every QML plugin, and the QtWebEngine one
-drags in Chromium: Qt6WebEngineCore.dll alone is 194 MB, about a fifth of the
-whole compressed core. Nothing here uses it — no Python module imports
-QtWebEngine, QtWebChannel or QtPdf, and the one QML file
-(video_ai_editor/VRVideoOutput.qml) imports only QtQuick and QtMultimedia.
+PyInstaller's PySide6 hooks collect every QML plugin, with the libraries behind
+it. The one QML file (video_ai_editor/VRVideoOutput.qml) imports only QtQuick
+and QtMultimedia, and no Python module imports QtPdf.
+
+Qt WebEngine (Chromium, about 260 MB) stays: the timeline viewer's Report tab
+(video_ai_editor/report_panel.py) is a QWebEngineView. That takes its Core and
+Widgets libraries, QtWebChannel, QtWebEngineProcess, the resources and the
+locales. Only its QML side and the debug copies of its resources go.
 
 Every removal is by name, listed below, and printed with its size, so a new
 Qt release that renames something shows up as "nothing matched" rather than
@@ -32,14 +35,12 @@ import sys
 
 # Patterns matched against paths relative to the bundle, "/"-separated.
 UNUSED = (
-    "_internal/PySide6/Qt6WebEngine*",
-    "_internal/PySide6/QtWebEngine*",
-    "_internal/PySide6/Qt6WebChannel*",
-    "_internal/PySide6/QtWebChannel*",
+    "_internal/PySide6/Qt6WebEngineQuick*",
+    "_internal/PySide6/QtWebEngineQuick*",
+    "_internal/PySide6/Qt6WebChannelQuick*",
     "_internal/PySide6/Qt6Pdf*",
     "_internal/PySide6/QtPdf*",
-    "_internal/PySide6/resources/qtwebengine*",
-    "_internal/PySide6/translations/qtwebengine_locales",
+    "_internal/PySide6/resources/*.debug.*",
     "_internal/PySide6/qml/QtWebEngine",
     "_internal/PySide6/qml/QtWebChannel",
     "_internal/PySide6/qml/QtQuick/Pdf",
@@ -50,16 +51,14 @@ UNUSED = (
 # and ONNX, and converts PyTorch checkpoints, nothing else. "*" matches across
 # "/" here, so Contents/*/ covers both Frameworks and Resources.
 UNUSED_MAC = (
-    "Contents/*/PySide6/Qt/lib/QtWebEngine*",
-    "Contents/*/PySide6/Qt/lib/QtWebChannel*",
+    "Contents/*/PySide6/Qt/lib/QtWebEngineQuick*",
+    "Contents/*/PySide6/Qt/lib/QtWebChannelQuick*",
     "Contents/*/PySide6/Qt/lib/QtPdf*",
-    "Contents/*/PySide6/QtWebEngine*",
-    "Contents/*/PySide6/QtWebChannel*",
+    "Contents/*/PySide6/QtWebEngineQuick*",
     "Contents/*/PySide6/QtPdf*",
     "Contents/*/PySide6/Qt/qml/QtWebEngine",
     "Contents/*/PySide6/Qt/qml/QtWebChannel",
     "Contents/*/PySide6/Qt/qml/QtQuick/Pdf",
-    "Contents/*/PySide6/Qt/translations/qtwebengine_locales",
     "Contents/*/openvino/libs/libopenvino_tensorflow_frontend*",
     "Contents/*/openvino/libs/libopenvino_tensorflow_lite_frontend*",
     "Contents/*/openvino/libs/libopenvino_paddle_frontend*",
