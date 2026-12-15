@@ -1,3 +1,3 @@
-__version__ = "0.15.4"
+__version__ = "0.16.0"
 __edition__ = "Free"
-__build_date__ = "2026-11-23"
+__build_date__ = "2026-12-15"
