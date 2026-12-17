@@ -59,7 +59,7 @@ something breaks.
 ## Linux / from source
 
 Use Python 3.12 if you can choose: it is what the releases are built with.
-Every package also has ready-made builds for 3.10 to 3.15 on Linux, up to 3.14
+Every package also has ready-made builds for 3.11 to 3.15 on Linux, up to 3.14
 on Windows and up to 3.13 on a Mac. On Linux:
 
 ```bash

@@ -67,6 +67,27 @@ Put the before/after table in the PR description with the machine it ran on.
 
 ## Reference
 
+OpenVINO 2026.4.0 → 2026.5.1, measured 2026-12-17. AMD Ryzen 5 5600, Intel Arc
+A750; median ms of each of two runs per side.
+
+| Model | Device | 2026.4.0 | 2026.5.1 | Reading | Output drift |
+|---|---|---|---|---|---:|
+| yolox_s | CPU | 43.56 / 43.90 | 43.86 / 44.54 | same | 0 |
+| yolox_s | GPU | 4.48 / 4.37 | 4.49 / 4.45 | same | 0 |
+| yolox_tiny | CPU | 11.81 / 11.96 | 11.94 / 12.03 | same | 0 |
+| yolox_tiny | GPU | 2.95 / 2.92 | 2.99 / 2.92 | same | 0 |
+| siglip2_vision | CPU | 77.97 / 78.11 | 77.86 / 78.04 | same | 0 |
+| siglip2_vision | GPU | 4.33 / 4.35 | 4.28 / 4.26 | -1.6% | 0 |
+
+On 240 frames of real video the detections were identical, box for box.
+Whisper (fp16, on the GPU) took the same time, small and large, on four
+3-minute clips, and each version repeats itself exactly from run to run. Large
+gave the same words everywhere, with times within 0.1 s. Small timed a few
+one-word lines differently, and on one clip joined or misheard two lines of
+quick speech.
+
+### 2026.2.1 → 2026.4.0
+
 OpenVINO 2026.2.1 → 2026.4.0, measured 2026-09-30. AMD Ryzen 5 5600, Intel Arc
 A750, 100 runs after 10 of warm-up; median ms of each of two runs per side.
 

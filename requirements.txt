@@ -28,14 +28,12 @@ openai-whisper
 # required. The httpx floor keeps pip off ancient releases whose `import cgi`
 # breaks on Python 3.13 and conflicts with the ML stack.
 httpx>=0.24
-# 2026.4 has no build for Python 3.15; the 2026.5 releases are the first that do.
-openvino==2026.4.0; python_version < "3.15"
-openvino==2026.5.1; python_version >= "3.15"
+# Builds for Python 3.11 to 3.15. Bumped the way docs/BENCHMARKS.md says.
+openvino==2026.5.1
 # Whisper on an Intel GPU (modules/audio/whisper_openvino.py). Apache-2.0, and
 # pinned to the openvino above: genai's release must match the runtime's.
 # No Intel GPU plugin exists on macOS, so it is not installed there.
-openvino-genai==2026.4.0.0; sys_platform != "darwin" and python_version < "3.15"
-openvino-genai==2026.5.1.0; sys_platform != "darwin" and python_version >= "3.15"
+openvino-genai==2026.5.1.0; sys_platform != "darwin"
 # Object detection is YOLOX (Apache-2.0): the runtime is OpenVINO above, and the
 # stock models download on first use. Training a detector in the app also needs
 # the yolox package itself, installed separately and WITHOUT its deps, because
