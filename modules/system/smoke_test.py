@@ -198,6 +198,19 @@ def main(argv) -> int:
     except BaseException as e:
         check("report web view bundled", False, f"{type(e).__name__}: {e}")
 
+    # Visual search on a PC without an NVIDIA card. The class, not the package:
+    # 0.16.0 shipped an optimum-intel that imports and does not have it. A build
+    # that carries CLIP for torch only (the Mac's) does not use it.
+    try:
+        from llm import clip_prefilter
+        problem = clip_prefilter.ClipFramePrefilter.import_error("CPU")
+        torch_dir = getattr(clip_prefilter, "_bundled_torch_dir", lambda: None)()
+        if not problem and (clip_prefilter._bundled_ov_dir() or not torch_dir):
+            from optimum.intel import OVModelForZeroShotImageClassification  # noqa: F401
+        check("visual search loads", not problem, problem or "")
+    except BaseException as e:
+        check("visual search loads", False, f"{type(e).__name__}: {e}")
+
     import multiprocessing
     context = multiprocessing.get_context("spawn")
     try:

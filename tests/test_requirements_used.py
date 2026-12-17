@@ -151,3 +151,13 @@ def test_a_lazy_import_counts_and_a_mention_does_not():
               "from . import near\nimport cv2 as cv\n"
               "def f():\n    from PIL import Image\n    import_module('onnx.checker')\n")
     assert imports(source) == {"cv2", "PIL", "onnx"}
+
+
+def test_optimum_intel_is_pinned():
+    """Left open, pip took the newest transformers, found no current
+    optimum-intel that accepts it, and went back to one from 2024 without the
+    class visual search loads. The 0.16.0 build was green and the search dead."""
+    for filename in FILES:
+        with open(os.path.join(ROOT, filename), encoding="utf-8") as fh:
+            lines = [l.strip() for l in fh if l.startswith("optimum-intel")]
+        assert len(lines) == 1 and re.match(r"optimum-intel==\d", lines[0]), (filename, lines)
