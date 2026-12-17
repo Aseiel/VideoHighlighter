@@ -58,10 +58,50 @@ something breaks.
 
 ## Linux / from source
 
+Use Python 3.12 if you can choose: it is what the releases are built with.
+Every package also has ready-made builds for 3.10 to 3.15 on Linux, up to 3.14
+on Windows and up to 3.13 on a Mac. On Linux:
+
 ```bash
+git clone https://github.com/Aseiel/VideoHighlighter.git
+cd VideoHighlighter
+python3 -m venv venv
+source venv/bin/activate
+pip install --upgrade pip
 pip install -r requirements.txt
 python main.py
 ```
+
+On Windows the third and fourth lines are `py -m venv venv` and
+`venv\Scripts\activate`.
+
+**Linux system libraries.** The window is drawn by Qt, which pip installs
+without the desktop libraries it needs. A full desktop has them; a container
+(Distrobox, Toolbox) or a minimal system usually does not, and the app stops
+with `ImportError: libxkbcommon.so.0: cannot open shared object file` or
+`Could not load the Qt platform plugin "xcb"`.
+
+Fedora, also inside a Distrobox container on Bazzite or Silverblue:
+
+```bash
+sudo dnf install libxkbcommon libxkbcommon-x11 xcb-util-cursor xcb-util-wm \
+  xcb-util-image xcb-util-keysyms xcb-util-renderutil mesa-libEGL mesa-libGL \
+  fontconfig dbus-libs nss nspr alsa-lib pulseaudio-libs libXcomposite \
+  libXdamage libXrandr libXtst libxkbfile
+```
+
+Debian 13 and Ubuntu 24.04 or newer:
+
+```bash
+sudo apt install python3-venv libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 \
+  libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+  libxcb-xinerama0 libegl1 libgl1 libfontconfig1 libdbus-1-3 libnss3 \
+  libasound2t64 libpulse0 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
+  libxkbfile1
+```
+
+On Bazzite and other image-based systems, install them inside the container
+with `dnf`; `rpm-ostree` on the host is not needed.
 
 FFmpeg comes with it via `imageio-ffmpeg` — nothing to install separately. An
 FFmpeg already on your `PATH` is used instead when there is one.
@@ -152,6 +192,10 @@ but if you're running portable:
 # macOS: brew install ffmpeg
 # Linux: apt install ffmpeg
 ```
+
+**Linux: `cannot open shared object file`, or the Qt platform plugin does not
+load?** System libraries are missing; the list is under
+[Linux / from source](#linux--from-source).
 
 **No GPU acceleration detected?** See the vendor-specific guides:
 - Intel GPUs: [INTEL-GPU.md](INTEL-GPU.md)

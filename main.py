@@ -4122,8 +4122,10 @@ class VideoHighlighterGUI(QWidget):
         app = QApplication.instance()
         if app is None or app.platformName() in ("offscreen", "minimal"):
             return
+        # Not __file__: start-up removes it from this module, so that helper
+        # processes do not run main.py again (modules/system/child_processes.py).
         exe_dir = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
-                   else os.path.dirname(os.path.abspath(__file__)))
+                   else _resource_path(""))
         code = content_language.installer_choice(exe_dir)
         if code is None:
             try:

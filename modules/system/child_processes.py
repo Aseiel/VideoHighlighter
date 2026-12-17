@@ -26,7 +26,8 @@ def keep_main_out_of_children(main_module: Optional[ModuleType] = None) -> None:
 
     Call once, in the parent, before the first process starts. Only safe for a
     main module that defines no process target or pickled argument — a child
-    could no longer find one there.
+    could no longer find one there. Nothing in that module may read
+    ``__file__`` afterwards either: it is gone.
     """
     module = main_module if main_module is not None else sys.modules["__main__"]
     if getattr(module, "__spec__", None) is not None:

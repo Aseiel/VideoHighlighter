@@ -1,4 +1,5 @@
 """A spawned helper must not re-run the entry script (modules/system/child_processes.py)."""
+import ast
 import os
 import subprocess
 import sys
@@ -43,3 +44,14 @@ def test_spawned_child_does_not_rerun_the_script(tmp_path):
                          text=True, timeout=60, cwd=str(tmp_path)).stdout
     assert "CHILD EXIT 0" in out
     assert out.count("ENTRY RAN") == 1
+
+
+def test_main_never_reads_its_own_file_name():
+    """``keep_main_out_of_children`` deletes it from ``main.py``'s module, so
+    reading it there is a NameError the first time that line runs (issue #47:
+    a fresh start from source crashed on the first-language question)."""
+    with open(os.path.join(REPO, "main.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    reads = [node.lineno for node in ast.walk(tree)
+             if isinstance(node, ast.Name) and node.id == "__file__"]
+    assert reads == [], "use modules.system.app_paths.resource_path instead"

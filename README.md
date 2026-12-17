@@ -102,7 +102,8 @@ Grab a build from [Releases](https://github.com/Aseiel/VideoHighlighter/releases
   once: `xattr -dr com.apple.quarantine /Applications/VideoHighlighter.app`
   ([why](docs/INSTALL.md#macos)).
 - **Linux / from source** — `pip install -r requirements.txt && python main.py`.
-  FFmpeg comes with it.
+  FFmpeg comes with it. In a container or on a minimal system, install
+  [Qt's system libraries](docs/INSTALL.md#linux--from-source) first.
 
 Portable builds, GPU setup, where it writes, and fixing an oversized UI:
 **[docs/INSTALL.md](docs/INSTALL.md)**.
