@@ -13,6 +13,7 @@ from tqdm import tqdm
 from object_recognition import run_object_detection_single
 # modules
 from modules.audio.audio_peaks import extract_audio_peaks
+from modules.audio.sound_track import find_peaks, has_sound
 from modules.segments.motion_scene_detect_optimized import detect_scenes_motion_optimized
 from modules.media.video_cache import VideoAnalysisCache, CachedAnalysisData, build_analysis_cache_params
 from modules.media.video_cutter import cut_video
@@ -806,10 +807,16 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         using_cache = 'cached_data' in locals() and cached_data is not None
         # ========== END CACHE CHECK ==========
 
+        # A fact about the file, not a failure: the steps that listen are
+        # skipped, and everything that looks at the picture runs as usual.
+        video_has_sound = has_sound(processed_video_path)
+        if not video_has_sound:
+            log("🔇 This video has no sound. Transcript and audio steps are skipped.")
+
         # --- Transcript processing ---
         if not using_cache:
             # Original transcript processing code
-            if USE_TRANSCRIPT:
+            if USE_TRANSCRIPT and video_has_sound:
                 progress.update_progress(5, 100, "Pipeline", "Processing transcript...")
                 log("🔹 Step 0.5: Processing transcript...")
                 try:
@@ -1034,24 +1041,19 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
             # Same trap as motion: `audio_peak_points` gates the detector but is
             # a scoring weight, so a cache written with it at zero holds an empty
             # peak list that raising the weight could never refill.
-            audio_backfill = needs_backfill(
+            audio_backfill = video_has_sound and needs_backfill(
                 "audio_peaks", effective_points, using_cache=True,
                 values=(audio_peaks,))
             if audio_backfill:
                 log(_describe_backfill("audio_peaks"))
                 try:
-                    check_cancellation(cancel_flag, log, "audio peak detection")
-                    audio_peaks = extract_audio_peaks(processed_video_path,
-                                                      cancel_flag=cancel_flag)
-                    log(f"✅ Audio peak detection done: {len(audio_peaks)} peaks")
-                except RuntimeError:
+                    audio_peaks = find_peaks(extract_audio_peaks, processed_video_path,
+                                             cancel_flag, log)
+                except RuntimeError:    # a cancel, and nothing else
                     return None
-                except Exception as e:
-                    log(f"⚠️ Audio peak detection failed: {e}")
-                    audio_peaks = []
 
             # If waveform wasn't cached in older runs, compute it now (cheap) so timeline works
-            if waveform_data is None:
+            if waveform_data is None and video_has_sound:
                 try:
                     from modules.audio.audio_peaks import extract_waveform_data
                     # Bins of 50 ms whatever the length, so a sound lines up
@@ -1063,6 +1065,9 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log("✅ Waveform computed (was missing in cache)")
                 except Exception as e:
                     log(f"⚠️ Failed to compute waveform: {e}")
+
+        elif not video_has_sound:
+            progress.update_progress(30, 100, "Pipeline", "No sound to analyze")
 
         else:
             # Check if we should skip audio detection based on GUI config
@@ -1092,10 +1097,9 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 progress.update_progress(30, 100, "Pipeline", "Analyzing audio...")
                 log("🔹 Step 3: Detecting audio peaks...")
                 try:
-                    check_cancellation(cancel_flag, log, "audio peak detection")
-                    audio_peaks = extract_audio_peaks(processed_video_path, cancel_flag=cancel_flag)
-                    log(f"✅ Audio peak detection done: {len(audio_peaks)} peaks")
-                except RuntimeError:
+                    audio_peaks = find_peaks(extract_audio_peaks, processed_video_path,
+                                             cancel_flag, log)
+                except RuntimeError:    # a cancel, and nothing else
                     return None
 
         # --- 3b Loudness bursts ---------------------------------------------
@@ -1113,7 +1117,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         # during each labelled class and that needs a value for every second,
         # not only the ones that stood out. See modules/audio/level_by_class.py.
         loudness_levels = []
-        if LOUDNESS_BURST_POINTS:
+        if LOUDNESS_BURST_POINTS and video_has_sound:
             _cached_blob = cached_data if "cached_data" in locals() else None
             _cached_bursts = None
             if using_cache and isinstance(_cached_blob, dict):

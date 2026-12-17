@@ -134,6 +134,11 @@ def vocal_curves(video_path: str,
     except (OSError, ValueError):
         pass
 
+    from modules.audio.sound_track import has_sound
+    if not has_sound(video_path):
+        log_fn("ℹ️ This video has no sound — vocal signals have no values.")
+        return {}
+
     try:
         from modules.audio import vocal_signals
         result = vocal_signals.analyse(video_path, progress=progress,
