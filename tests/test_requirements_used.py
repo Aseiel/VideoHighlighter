@@ -161,3 +161,12 @@ def test_optimum_intel_is_pinned():
         with open(os.path.join(ROOT, filename), encoding="utf-8") as fh:
             lines = [l.strip() for l in fh if l.startswith("optimum-intel")]
         assert len(lines) == 1 and re.match(r"optimum-intel==\d", lines[0]), (filename, lines)
+
+
+def test_torch_stays_below_2_16():
+    """2.16 has no torch.jit.trace, which OpenVINO needs to convert the visual
+    search model. Lift this once a newer OpenVINO converts it without."""
+    for filename in FILES:
+        with open(os.path.join(ROOT, filename), encoding="utf-8") as fh:
+            lines = [l.strip() for l in fh if re.match(r"torch\b(?!-)", l)]
+        assert lines == ["torch<2.16"], (filename, lines)

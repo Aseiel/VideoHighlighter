@@ -1,5 +1,8 @@
 numpy
-torch
+# Below 2.16, which has no torch.jit.trace: OpenVINO converts the visual search
+# model with it on the first search from source. An Arc (+xpu) or CUDA build
+# that is already installed stays.
+torch<2.16
 # AMD GPUs go through DirectML, and `torch-directml` is deliberately NOT listed
 # here. It pins an exact torch version, so pip satisfies it by *replacing* the
 # installed torch, which silently removes Arc (+xpu) or CUDA (+cu128) support on
