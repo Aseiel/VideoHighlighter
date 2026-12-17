@@ -52,20 +52,14 @@ requests
 pillow
 scipy
 scikit-learn
-matplotlib
 pandas
-imageio
 imageio-ffmpeg
 av
 tiktoken
 regex
 more-itertools
 numba
-lap
 tabulate
-fvcore
-pytorchvideo
-iopath
 protobuf
 onnx
 # Community models (model_hub): browse, install and share on Hugging Face.
@@ -73,7 +67,6 @@ huggingface_hub  # Apache-2.0
 keyring          # MIT; keeps the Hugging Face token in the OS credential store
 onnxscript  # torch.onnx.export needs it; without it the DirectML R3D export fails
             # and action recognition quietly stays on the CPU (modules/vision/r3d_onnx.py)
-ffmpeg-python
 selenium
 playwright  # Apache-2.0; page extraction for downloads. The app ships no browser of its
             # own and drives the installed Edge or Chrome (downloader._launch_chromium)
