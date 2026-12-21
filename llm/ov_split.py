@@ -150,13 +150,15 @@ def load_whole(xml: str, core=None):
     return m
 
 
-def load_half(xml: str, cut_after: int, half: str, core=None):
+def load_half(xml: str, cut_after: int, half: str, core=None, change=None):
     """Read the model and return half ``"a"`` (inputs -> hidden after layer
-    ``cut_after``) or half ``"b"`` (hidden -> logits)."""
+    ``cut_after``) or half ``"b"`` (hidden -> logits). ``change`` is applied to
+    the whole model before the cut (:func:`llm.qwen4_split.dense27.own_shapes`)."""
     if half not in ("a", "b"):
         raise ValueError("half is 'a' or 'b'")
     core = core or ov.Core()
     m = core.read_model(xml)
+    m = change(m) if change else m
     params = list(m.get_parameters())
     by_name = {p.get_friendly_name(): p for p in params}
     cut = _cut_output(m, cut_after)

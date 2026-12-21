@@ -87,8 +87,9 @@ def undoable(m):
 
 def with_streams(m):
     """Half B also hands out what its last layer made of the last word: the helper starts from it."""
-    o = next(x for x in m.get_ordered_ops()
-             if x.get_friendly_name().endswith("hyper_connection_mixer.hc_norm/aten::reshape/Reshape"))
+    # the 27B has one stream: its last layer's, before the final norm
+    o = next(x for x in m.get_ordered_ops() if x.get_friendly_name().endswith(
+        ("hyper_connection_mixer.hc_norm/aten::reshape/Reshape", "language_model.norm/aten::pow/Power")))
     k = lambda x: op.constant(np.array([x], np.int64))  # noqa: E731
     last = op.slice(o.input_value(0), k(-1), k(np.iinfo(np.int64).max), k(1), k(1))
     return ov.Model(list(m.get_results()) + [op.result(last)], list(m.get_sinks()), list(m.get_parameters()),
@@ -123,7 +124,7 @@ class Helper:
         self.emb = core.compile_model(os.path.join(d, "openvino_text_embeddings_model.xml"), "CPU", cpu).create_infer_request()
         self.mtp = core.compile_model(_load_mtp(core, d), "CPU", cpu).create_infer_request()
         m = core.read_model(os.path.join(d, "openvino_language_model.xml"))
-        out = next(o for o in m.get_ordered_ops() if o.get_friendly_name() == "__module.lm_head/ov_ext::linear/MatMul")
+        out = next(o for o in m.get_ordered_ops() if o.get_friendly_name().endswith("lm_head/ov_ext::linear/MatMul"))
         rows = op.gather(out.input_value(1), op.constant(words), op.constant(np.array(0, np.int64)))
         w = np.array(core.compile_model(ov.Model([op.result(rows)], [], "words"), "CPU")([])[0], np.float32)
         del m
@@ -133,6 +134,8 @@ class Helper:
                         op.constant(scale.astype(np.float32)))
         self.out = core.compile_model(ov.Model([op.result(op.matmul(p, c, False, True))], [p], "common words"),
                                       "CPU", cpu).create_infer_request()
+        places = next(i for i in self.mtp.model_inputs if "position_ids" in i.get_names()).get_partial_shape()
+        self.place = (4, 1, 1) if places.rank.get_length() == 3 else (1, 1)      # Qwen 4's, the 27B's
         self.reset()
 
     def reset(self) -> None:
@@ -143,7 +146,7 @@ class Helper:
         e = self.emb.infer({"input": np.array([[word]], np.int64)})[0].astype(np.float32)
         r = self.mtp.infer({"hidden_states": streams, "inputs_embeds": e,
                             "attention_mask": np.ones((1, self.n + 1), np.int64),
-                            "position_ids": np.full((4, 1, 1), self.n, np.int64),
+                            "position_ids": np.full(self.place, self.n, np.int64),
                             "beam_idx": np.zeros((1,), np.int32)})
         self.n += 1
         row = self.out.infer([np.array(r["last_hidden_state"])[:, -1:]])[0][0, -1]

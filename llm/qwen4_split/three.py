@@ -136,7 +136,9 @@ def load_b(d, last, core):
     xml = os.path.join(d, "openvino_language_model.xml"); m = core.read_model(xml); ops = {o.get_friendly_name(): o for o in m.get_ordered_ops()}
     end = f"layers.{last + 1}.attn_hyper_connection.hc_norm/aten::reshape/Reshape"
     hit = [o for n, o in ops.items() if n.endswith(end)]
-    if not hit: return ov_split.load_half(xml, last, "b", core)
+    if not hit:                                                         # the 27B
+        from llm.qwen4_split.dense27 import own_shapes
+        return leaner(ov_split.load_half(xml, last, "b", core, own_shapes))
     vm = moe.var_layers(d, ops); cut = moe._key(hit[0].input_value(0)); out = moe._key(m.get_results()[0].input_value(0))
     m2, shared = moe._piece(m, f"half_b_{last + 1}", set(range(last + 1, len(vm["ssm"]) + len(vm["key"]))), [cut], [out], set(moe.BASE), vm)
     pars = {p.get_friendly_name(): p for p in m2.get_parameters()}; h = pars[cut]; h.output(0).get_tensor().set_names({"hidden"})

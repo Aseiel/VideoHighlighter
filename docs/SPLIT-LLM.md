@@ -27,7 +27,70 @@ This cuts the model at a layer boundary when it is read, runs the first half
 on one PC and the rest on the other, and sends only the hidden state between
 them - about 20 KB per word.
 
-## Running it
+There are two ways to run it. The numbers above are the simple one's, on a short
+prompt. The faster one keeps both cards busy at once. Eight longer questions, about
+1,000 new tokens each, one run a row (December 2026):
+
+| | Talk | Polish | Code | Reads | First word |
+|---|---|---|---|---|---|
+| Simple, cut 48 | 11.7 tokens a second | 11.7 | 12.0 | ~760 | 1.34 s |
+| **Faster, cut 45** | **17.7** | **16.9** | **20.6** | **~1,080** | **0.95 s** |
+
+| | Simple | Faster |
+|---|---|---|
+| Needs | `openvino` 2026.5 or newer | `openvino` 2027.0 (a nightly when measured) on both PCs, Windows |
+| Reads a chat again for each question | yes | only what is new |
+| A model that fits one card, whole | yes | no |
+
+## Running the faster one
+
+It runs on the code of the [Qwen 4 split](SPLIT-QWEN4.md). Both PCs need this
+repository, `openvino` 2027.0, `transformers`, `numpy` and the model folder. The
+token has 16 or more characters and is the same on both PCs. PC 1's firewall has to
+let that Python in on port 8766.
+
+**PC 1** (the bigger card):
+
+```powershell
+$env:VH_SPLIT_TOKEN = "<the token>"
+python -m llm.qwen4_split.node_ov D:\models\Qwen3.8-27B-int4-ov --last 45 --device GPU
+```
+
+**PC 2**:
+
+```powershell
+$env:VH_SPLIT_TOKEN = "<the token>"
+$env:VH_SPLIT_PROMPT_CHUNK = "470"
+python -m llm.qwen4_split.server D:\models\Qwen3.8-27B-int4-ov --last 45 --remote http://<PC 1>:8766 --name qwen3.8-27b-split
+```
+
+In the app choose LM Studio as the backend, with the address
+`http://127.0.0.1:8081`. `--last` is the last layer on PC 1, the same number on both.
+47 was as fast as 45 but fills a B580 more; at 41 the A750 overflowed (70 ms a word
+there instead of about 21).
+
+What makes it faster:
+
+- **Both cards read at once.** PC 2 does one piece of the prompt while PC 1 is at the next.
+- **Both cards write at once.** PC 1 goes on with a guess of the next word while PC 2
+  finishes this one. The model's own draft head (`openvino_mtp_model.xml` in the model
+  folder) guesses, on PC 2's processor: 62-68% right for talk, 51-55% for Polish, 87-90%
+  for code. The model itself still picks every word. `VH_SPLIT_GUESS=0` turns it off.
+- **A wrong guess costs no copying.** Its place in the attention memory stays, masked out,
+  and the linear layers' states are kept in two sets that take turns: 28.5 ms a word on
+  the B580, against 36.4 with the way Qwen 4's split does it.
+- **PC 2 no longer runs layers 0-2 and part of 3.** It needed them only for a few lengths,
+  the mask and the rotary tables, now made from the inputs: 0.6 GB less on the A750, and
+  23.5 -> 20.6 ms a word.
+
+Checked against the untouched model on 8 layers, also after wrong guesses: 3e-4 relative
+difference, because the states are kept in half precision. The whole split was not
+compared word for word.
+
+A card shared with a desktop stops for it: the B580 paused about 75 ms twice a second
+while a browser was drawing on that PC's screen.
+
+## Running the simple one
 
 Both PCs need Python with `openvino` 2026.5 or newer (Qwen3.5-family models
 need it), `transformers` and `numpy`, this repository, and the model folder.
@@ -78,7 +141,7 @@ to 14.6. The log line of every answer says where the time went:
 
 A number in the hundreds on either side means that side's card is full.
 
-## What made it fast
+## What made the simple one fast
 
 - **Each half owns exactly the state it reads.** Qwen3.8 keeps 128 state
   variables (attention KV cache and Gated-DeltaNet state). Assigning them by

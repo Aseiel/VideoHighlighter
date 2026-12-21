@@ -250,9 +250,12 @@ class SplitChat:
         if self._mute is None:
             keep = set(self.tok.convert_tokens_to_ids(["<tool_call>", "</tool_call>"]))
             self._mute = set(self.tok.all_special_ids) - keep
-        return self.tok.decode([i for i in ids if i not in self._mute], skip_special_tokens=False)
+            self._thought = set(self.tok.convert_tokens_to_ids(["<think>", "</think>"]))
+        mute = self._mute - self._thought if self.think else self._mute     # or nobody could tell thought from answer
+        return self.tok.decode([i for i in ids if i not in mute], skip_special_tokens=False)
 
     _mute = None
+    think = False               # this answer may think first; only when its request asks for it (server.ForTheEndpoint)
 
     def _next(self, tok: int, past: int, said) -> np.ndarray | None:
         """Say the new word, then the next step; None when the asker has left."""
@@ -265,7 +268,7 @@ class SplitChat:
         (streaming: the first sentence can be shown or spoken before the last is written).
         Returning False ends the answer there."""
         text = self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False,
-                                            enable_thinking=False)
+                                            enable_thinking=self.think)
         ids = np.array([self.tok(text).input_ids], dtype=np.int64)
         self.timing = {"remote_ms": [], "local_ms": []}
         t0 = time.time()

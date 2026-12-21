@@ -1,8 +1,9 @@
-"""Qwen 4's split behind the OpenAI-style endpoint of :mod:`llm.ov_split_server`, so the app's LM Studio
+"""Qwen 4's split, or the 27B's, behind the OpenAI-style endpoint of :mod:`llm.ov_split_server`, so the app's LM Studio
 backend uses it as it is. Runs on the PC with the last layers; docs/SPLIT-QWEN4.md has both PCs' commands.
 
     set VH_SPLIT_TOKEN=<the same as on the other PC>
     python -m llm.qwen4_split.server models\\Qwen4-35B-A3B-int4-ov --last 28 --remote http://<PC 1>:8766
+    python -m llm.qwen4_split.server models\\Qwen3.8-27B-int4-ov --last 45 --remote http://<PC 1>:8766 --name qwen3.8-27b-split
     python -m llm.qwen4_split.server <same folder, only its tokenizer is read> --llama <folder of split.dll>
         --gguf <last layers.gguf> --remote http://<PC 1>:8766
 """
@@ -25,8 +26,11 @@ class ForTheEndpoint:
 
     def generate(self, messages: list, max_new: int = 512, temperature: float = 0.0, on_text=None, stop=(),
                  enable_thinking: bool = False) -> dict:
-        """As :meth:`llm.ov_split_chat.SplitChat.generate`. The model always answers without thinking."""
-        stream = TextStream(lambda t: self.chat.tok.decode(t, skip_special_tokens=True), stop)
+        """As :meth:`llm.ov_split_chat.SplitChat.generate`."""
+        self.chat.think = enable_thinking
+        # a thought keeps its tags, or nobody could tell it from the answer
+        stream = TextStream(self.chat.words if enable_thinking
+                            else lambda t: self.chat.tok.decode(t, skip_special_tokens=True), stop)
         failed: list = []
 
         def on_token(ids) -> bool:
@@ -52,7 +56,7 @@ class ForTheEndpoint:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="OpenAI-style endpoint for Qwen 4 split over two PCs.")
+    ap = argparse.ArgumentParser(description="OpenAI-style endpoint for Qwen 4 or Qwen3.8-27B split over two PCs.")
     ap.add_argument("model_dir", help="the OpenVINO model's folder (with --llama only its tokenizer is read)")
     ap.add_argument("--remote", required=True, help="the other PC's half, http://<PC 1>:8766")
     ap.add_argument("--last", type=int, help="OpenVINO: the last layer on the other PC; this PC runs the rest")

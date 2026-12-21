@@ -27,8 +27,8 @@ questions, 58 prompts on OpenVINO and only 10 on llama.cpp, so take the second
 column as a first picture. The whole model on one PC, llama.cpp on the B580 with
 more experts in RAM, wrote 28-39 tokens a second and read about 300.
 
-For a dense model that fits two cards without RAM (Qwen3.8-27B) use the simpler
-split in [SPLIT-LLM.md](SPLIT-LLM.md).
+Qwen3.8-27B, a dense model that fits two cards without RAM, runs on the same OpenVINO
+code: [SPLIT-LLM.md](SPLIT-LLM.md).
 
 ## Running it with OpenVINO
 
@@ -137,7 +137,8 @@ These are OpenVINO without guessing, with a 948-token prompt.
 ## Limits
 
 - Windows, and Intel Arc is all it was measured on.
-- One conversation at a time, text only, and always without thinking.
-- It knows Qwen 4 35B-A3B's 40 layers. Other sizes need changes.
+- One conversation at a time and text only. It thinks first only when a request asks for it
+  (`chat_template_kwargs: {"enable_thinking": true}`).
+- It knows Qwen 4 35B-A3B's 40 layers and Qwen3.8-27B's 64. Other models need changes.
 - The patch fits llama.cpp b13077. It is MIT-licensed like llama.cpp itself
   (`llm/qwen4_split/llama_build/LICENSE-llama.cpp`).
