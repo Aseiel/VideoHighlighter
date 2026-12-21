@@ -509,17 +509,29 @@ class ThreeChat(SplitChat):
     heat = 0.0
 
     def _guess(self, streams, tok: int, past: int) -> tuple:
-        luck = self.lucks.get() if self.heat > 0 else None      # drawn beforehand: 0.5 ms
-        t0 = time.perf_counter()
-        g = self.helper.guess(streams, tok, self.heat, luck)
-        self.helper_ms.append((time.perf_counter() - t0) * 1000)
+        try:
+            # drawn beforehand: 0.5 ms. Never waited for: this thread is also the one that draws, and after
+            # two guesses that failed it waited for itself for good
+            luck = None
+            if self.heat > 0:
+                try:
+                    luck = self.lucks.get_nowait()
+                except queue.Empty:
+                    luck = self._new_luck()
+            t0 = time.perf_counter()
+            g = self.helper.guess(streams, tok, self.heat, luck)
+            self.helper_ms.append((time.perf_counter() - t0) * 1000)
+        finally:
+            self.helping.submit(self._draw)
         # half A takes it as soon as it is through with ``tok``; after an end there is nothing to write
-        self.helping.submit(self._draw)
         return g, None if g in self.stop else self._send(g, past + 1), luck
 
     def _draw(self) -> None:
         if self.lucks.qsize() < 2:
-            self.lucks.put(np.random.default_rng().gumbel(size=len(self.helper.words)).astype(np.float32))
+            self.lucks.put(self._new_luck())
+
+    def _new_luck(self) -> np.ndarray:
+        return np.random.default_rng().gumbel(size=len(self.helper.words)).astype(np.float32)
 
     def _luck(self, words: np.ndarray, rng) -> np.ndarray:
         luck = super()._luck(words, rng)
@@ -536,7 +548,10 @@ class ThreeChat(SplitChat):
     def _settle(self) -> tuple:
         """The guess in flight, waited for: the connection is shared."""
         job, self.job, self.drew = self.job, None, None
-        if job is None or job.exception() is not None:
+        if job is None:
+            return None, None
+        if job.exception() is not None:                 # only speed is lost, but say so
+            print(time.strftime("%H:%M:%S"), f"a guess failed: {job.exception()!r}", flush=True)
             return None, None
         return job.result()[:2]
 

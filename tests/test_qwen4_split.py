@@ -4,9 +4,11 @@ token, a state that moved on, and the lengths a prompt is read in."""
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 
 import numpy as np
@@ -118,3 +120,27 @@ def test_a_prompt_is_read_whole_in_a_few_known_lengths(start, end):
     assert all(a[1] == b[0] for a, b in zip(pieces, pieces[1:]))
     lengths = {b - a for a, b in pieces}
     assert all(n == three.PROMPT_CHUNK or n < three.STEP or n % three.STEP == 0 for n in lengths)
+
+
+def test_failed_guesses_never_make_the_writing_wait_for_itself():
+    """The thread that guesses also draws the luck it needs: two failed guesses used up what was drawn,
+    and it waited for itself for good."""
+    class Helper:
+        words, asked = np.arange(9), 0
+
+        def guess(self, *_a):
+            self.asked += 1
+            if self.asked <= 3:
+                raise RuntimeError("no guess this time")
+            return 5
+
+    chat = object.__new__(three.ThreeChat)
+    chat.helper, chat.helping, chat.lucks = Helper(), ThreadPoolExecutor(1), queue.SimpleQueue()
+    chat.heat, chat.helper_ms, chat.stop, chat._send = 0.7, [], set(), lambda word, past: word
+    chat._draw(), chat._draw()
+    got = []
+    for past in range(5):
+        chat.job = chat.helping.submit(chat._guess, None, 1, past)
+        chat.job.exception(timeout=5)
+        got.append(chat._settle()[0])
+    assert got == [None, None, None, 5, 5]
