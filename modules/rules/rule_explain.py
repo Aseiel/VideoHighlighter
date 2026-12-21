@@ -65,6 +65,10 @@ def signal_name(name: str) -> str:
         return f"seconds {args[0]} has stayed on {args[1]}"
     if kind == "track_speed" and len(args) == 1:
         return f"{args[0]} speed (frame heights/s)"
+    if kind == "pair_speed" and len(args) == 2:
+        return f"{args[0]} speed against {args[1]} (its sizes/s)"
+    if kind == "pair_direction" and len(args) == 2:
+        return f"{args[0]} against {args[1]}"
     if kind == "track_direction" and len(args) == 1:
         return f"{args[0]} direction"
     return _SIGNAL_NAMES.get(name, name)
