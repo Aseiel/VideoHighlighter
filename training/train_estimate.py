@@ -251,12 +251,12 @@ def estimate(train_frames: int, val_frames: int, epochs: int, size: str,
 def frames_in_store(store, val_fraction: Optional[float] = None) -> tuple:
     """(train, val) frame counts a ``modules.vision.label_store.LabelStore`` will
     produce, split the way ``build_dataset`` splits it."""
-    from modules.vision.label_store import segments, split_segments, DEFAULT_VAL_FRACTION
+    from modules.vision.label_store import segments, split_by_source, DEFAULT_VAL_FRACTION
     usable = store.accepted() + store.negatives()
     if not usable:
         return 0, 0
     frac = DEFAULT_VAL_FRACTION if val_fraction is None else val_fraction
-    train_groups, val_groups = split_segments(segments(usable), val_fraction=frac, seed=0)
+    train_groups, val_groups = split_by_source(segments(usable), val_fraction=frac, seed=0)
     count = lambda groups: len({(b.video, b.time) for g in groups for b in g})  # noqa: E731
     return count(train_groups), count(val_groups)
 

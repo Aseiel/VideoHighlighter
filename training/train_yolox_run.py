@@ -141,6 +141,7 @@ class TrainingResult:
     train_images_per_second: float = 0.0
     val_images_per_second: float = 0.0
     loop_seconds: float = 0.0      # epochs only; ``seconds`` minus this is setup
+    report_path: str = ""          # what it mixes up, and how healthy the labels are
 
     def summary(self) -> str:
         # ASCII only, for the same reason the run's prints are: this string
@@ -699,6 +700,8 @@ def train(dataset_dir: str,
 
     labels_path = write_labels_sidecar(
         os.path.join(output_dir, "labels.json"), class_names)
+    report_path = _report(model, weights_path, device, class_names, image_size,
+                          dataset_dir, output_dir, should_stop)
 
     return TrainingResult(
         weights_path=weights_path,
@@ -713,7 +716,32 @@ def train(dataset_dir: str,
         train_images_per_second=train_images / train_seconds if train_seconds > 0 else 0.0,
         val_images_per_second=val_images / val_seconds if val_seconds > 0 else 0.0,
         loop_seconds=train_seconds + val_seconds,
+        report_path=report_path,
     )
+
+
+def _report(model, weights_path, device, class_names, image_size,
+            dataset_dir, output_dir, should_stop) -> str:
+    """Score the weights that were kept, not the last epoch's. → page path or ""
+
+    A report must never cost a finished run its model, so a failure is said
+    and swallowed.
+    """
+    try:
+        import torch
+        from modules.vision.training_report import findings, report_run
+
+        # Written by this run minutes ago; see export_yolox.load_checkpoint.
+        kept = torch.load(weights_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(kept["model"])
+        result = report_run(_LiveDetector(model, device, class_names, image_size),
+                            dataset_dir, output_dir, class_names, should_stop=should_stop)
+        for line in findings(result["confusion"]) if result["confusion"] else []:
+            print("[train] " + line.encode("ascii", "replace").decode("ascii"))
+        return result["path"]
+    except Exception as e:  # noqa: BLE001
+        print(f"[train] no report ({type(e).__name__}: {e})")
+        return ""
 
 
 def _validate(model, loader, device, check_stop) -> float:

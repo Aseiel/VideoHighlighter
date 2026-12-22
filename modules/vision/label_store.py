@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Iterable, Optional, Sequence
@@ -291,6 +292,64 @@ def split_segments(groups: Sequence, val_fraction: float = DEFAULT_VAL_FRACTION,
     return (train, val)
 
 
+# With at least this many videos, whole videos are held back (see below).
+MIN_SOURCES_TO_HOLD_OUT = 5
+
+
+def source_of(video: str) -> str:
+    """Which video a labelled file was cut from, by its name.
+
+    Clips cut from one video share its scene, cast and camera, so for judging a
+    model they are one video. ``v001__00005000`` is a taught project's sample.
+    """
+    from modules.teach.benchmark import group_of
+    return re.sub(r"__\d+$", "", group_of(video))
+
+
+def split_by_source(groups: Sequence, val_fraction: float = DEFAULT_VAL_FRACTION,
+                    seed: int = 0) -> tuple:
+    """Hold back whole videos when there are enough of them. → (train, val)
+
+    Segments of one video on both sides make the score flattering: on one real
+    dataset 99% of the pictures a model was checked on came from videos it had
+    trained on. A video is never held back when it is the only one showing some
+    class, and with too few videos this is ``split_segments``.
+    """
+    import random
+
+    groups = list(groups)
+    by_source: dict = {}
+    for group in groups:
+        by_source.setdefault(source_of(group[0].video), []).append(group)
+    if len(by_source) < MIN_SOURCES_TO_HOLD_OUT or val_fraction <= 0:
+        return split_segments(groups, val_fraction=val_fraction, seed=seed)
+
+    size = {s: len({(b.video, b.time) for g in gs for b in g}) for s, gs in by_source.items()}
+    shows = {s: {b.class_name for g in gs for b in g if not b.is_negative}
+             for s, gs in by_source.items()}
+    left = {}
+    for names in shows.values():
+        for name in names:
+            left[name] = left.get(name, 0) + 1
+    wanted, held, held_back = val_fraction * sum(size.values()), 0, set()
+    order = sorted(by_source)
+    random.Random(seed).shuffle(order)
+    for source in order:
+        if held >= wanted:
+            break
+        if held + size[source] > 1.5 * wanted or any(left[n] < 2 for n in shows[source]):
+            continue
+        held_back.add(source)
+        held += size[source]
+        for name in shows[source]:
+            left[name] -= 1
+    if not held_back:
+        return split_segments(groups, val_fraction=val_fraction, seed=seed)
+    train = [g for g in groups if source_of(g[0].video) not in held_back]
+    val = [g for g in groups if source_of(g[0].video) in held_back]
+    return (train, val)
+
+
 # ── COCO assembly ────────────────────────────────────────────────────────
 
 def coco_document(boxes: Sequence, class_names: Sequence,
@@ -366,7 +425,7 @@ def build_dataset(store: LabelStore, out_dir: str,
         raise ValueError("No accepted labels — nothing to build a dataset from")
 
     usable = store.accepted() + store.negatives()
-    train_groups, val_groups = split_segments(
+    train_groups, val_groups = split_by_source(
         segments(usable), val_fraction=val_fraction, seed=seed)
 
     splits = {

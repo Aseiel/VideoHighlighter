@@ -31,7 +31,8 @@ import os
 import re
 from typing import Optional
 
-from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
     QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
@@ -175,6 +176,7 @@ class ObjectTrainingWorker(QObject):
             exported.best_val_loss = result.best_val_loss
             exported.last_round = history[-1] if history else None
             exported.device = result.device
+            exported.report_path = result.report_path
             self.progress.emit(100, "Done.")
             self.finished.emit(exported)
 
@@ -331,6 +333,14 @@ class ObjectTrainingSection(QWidget):
         self.counts_label.setWordWrap(True)
         root.addWidget(self.counts_label)
 
+        self.health_btn = QPushButton("Check the examples")
+        self.health_btn.setToolTip(
+            "Look for what usually makes a model weak: too few videos, no empty "
+            "pictures, boxes of one size, classes always marked together.")
+        self.health_btn.clicked.connect(self._check_examples)
+        self.health_btn.setEnabled(False)
+        root.addWidget(self.health_btn, 0, Qt.AlignLeft)
+
         # -- advanced, folded: the point is that nobody has to open it --
         advanced = CollapsibleSection("Advanced", settings_key="training/advanced")
         form = QFormLayout()
@@ -408,6 +418,14 @@ class ObjectTrainingSection(QWidget):
         self.watch_btn.setVisible(False)
         root.addWidget(self.watch_btn)
 
+        self.report_btn = QPushButton("What does it mix up?")
+        self.report_btn.setToolTip(
+            "Open the report on the finished model: what it gets right, what it "
+            "confuses, and what it finds where there is nothing.")
+        self.report_btn.clicked.connect(self._open_report)
+        self.report_btn.setVisible(False)
+        root.addWidget(self.report_btn)
+
         # Asked once the model has worked for the person, never before, and
         # never automatically: sharing is their decision, made in the wizard.
         self.share_box = QWidget()
@@ -449,6 +467,7 @@ class ObjectTrainingSection(QWidget):
         self.store_label.setText(os.path.basename(path))
         self.store_label.setStyleSheet("")
         counts = store.counts()
+        self.health_btn.setEnabled(bool(counts))
         pending = len(store.pending())
 
         if counts:
@@ -475,6 +494,24 @@ class ObjectTrainingSection(QWidget):
             self.train_btn.setEnabled(False)
             self._frames = (0, 0)
             self.estimate_label.setText("")
+
+    def _check_examples(self) -> None:
+        """What is wrong with the labels, before hours go into training on them."""
+        try:
+            from modules.vision.training_report import health, read, write_html
+            path = write_html(
+                os.path.join(os.path.dirname(os.path.abspath(self._store_path)),
+                             "training_run", "examples.html"),
+                health(read(self._store_path)), title="Check of the examples")
+        except Exception as exc:            # noqa: BLE001
+            self._say(f"Could not check the examples: {exc}", THEME.danger)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _open_report(self) -> None:
+        path = getattr(self._last_export, "report_path", "")
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _import_labeler(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -684,6 +721,7 @@ class ObjectTrainingSection(QWidget):
         self.watch_btn.setVisible(running or bool(self._rounds))
         if running:
             self.share_box.setVisible(False)
+            self.report_btn.setVisible(False)
         if running:
             self.progress_bar.setValue(0)
             self.round_label.setText("")
@@ -724,6 +762,7 @@ class ObjectTrainingSection(QWidget):
         message += "\nIt is installed and will be used when you run a scan."
         self._say(message, THEME.success)
         self._last_export = exported
+        self.report_btn.setVisible(bool(getattr(exported, "report_path", "")))
         self.share_box.setVisible(bool(getattr(exported, "onnx_path", "")))
         self._device = None                     # re-probe: speeds were just measured
         self._refresh_estimate()

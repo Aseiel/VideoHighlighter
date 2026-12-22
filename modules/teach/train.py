@@ -173,6 +173,7 @@ def train_objects(project: Project, run_dir: str, *, epochs: int,
             "device": result.device,
             "weights": result.weights_path,
             "labels": result.labels_path,
+            "report": result.report_path,
             "classes": list(result.class_names),
             "minutes": round(result.seconds / 60.0, 1)}
 
