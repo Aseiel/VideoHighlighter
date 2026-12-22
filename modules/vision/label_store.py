@@ -141,6 +141,10 @@ class LabelStore:
     def __init__(self, path: str):
         self.path = path
         self.boxes: list = []
+        # Videos (``source_of``) the model is only ever checked on. Empty until
+        # the first dataset is built or the user picks them; then it stays, so
+        # one training run can be compared with the next.
+        self.held_out: list = []
 
     # ── persistence ──────────────────────────────────────────────────────
 
@@ -151,6 +155,7 @@ class LabelStore:
             with open(self.path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             self.boxes = [LabelledBox.from_json(d) for d in data.get("boxes", [])]
+            self.held_out = [str(s) for s in data.get("held_out", [])]
         except Exception as exc:
             print(f"[labels] unreadable store ({exc}); starting empty")
         return self
@@ -158,6 +163,8 @@ class LabelStore:
     def save(self) -> None:
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         payload = {"boxes": [b.to_json() for b in self.boxes]}
+        if self.held_out:
+            payload["held_out"] = sorted(self.held_out)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
@@ -350,6 +357,39 @@ def split_by_source(groups: Sequence, val_fraction: float = DEFAULT_VAL_FRACTION
     return (train, val)
 
 
+def split_store(store: LabelStore, val_fraction: float = DEFAULT_VAL_FRACTION,
+                seed: int = 0) -> tuple:
+    """The split of a store's usable labels. → (train groups, val groups)
+
+    The store's own held-out videos when it has them, whatever has been added
+    since; otherwise ``split_by_source``.
+    """
+    groups = segments(store.accepted() + store.negatives())
+    held = set(store.held_out)
+    if held:
+        val = [g for g in groups if source_of(g[0].video) in held]
+        train = [g for g in groups if source_of(g[0].video) not in held]
+        if val and train:
+            return (train, val)
+    return split_by_source(groups, val_fraction=val_fraction, seed=seed)
+
+
+def freeze_split(store: LabelStore, train_groups: Sequence, val_groups: Sequence) -> None:
+    """Remember the held-out videos the first time they are used."""
+    if store.held_out or not val_groups:
+        return
+    trained = {source_of(g[0].video) for g in train_groups}
+    held = {source_of(g[0].video) for g in val_groups}
+    if held & trained:
+        return                          # pieces of videos, not whole ones
+    store.held_out = sorted(held)
+    if os.path.exists(store.path):
+        # Onto what is on disk now: a review window may have saved since.
+        fresh = LabelStore(store.path).load()
+        fresh.held_out = store.held_out
+        fresh.save()
+
+
 # ── COCO assembly ────────────────────────────────────────────────────────
 
 def coco_document(boxes: Sequence, class_names: Sequence,
@@ -424,9 +464,8 @@ def build_dataset(store: LabelStore, out_dir: str,
     if not class_names:
         raise ValueError("No accepted labels — nothing to build a dataset from")
 
-    usable = store.accepted() + store.negatives()
-    train_groups, val_groups = split_by_source(
-        segments(usable), val_fraction=val_fraction, seed=seed)
+    train_groups, val_groups = split_store(store, val_fraction=val_fraction, seed=seed)
+    freeze_split(store, train_groups, val_groups)
 
     splits = {
         "train": [b for group in train_groups for b in group],

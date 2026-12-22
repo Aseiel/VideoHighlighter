@@ -142,6 +142,7 @@ class TrainingResult:
     val_images_per_second: float = 0.0
     loop_seconds: float = 0.0      # epochs only; ``seconds`` minus this is setup
     report_path: str = ""          # what it mixes up, and how healthy the labels are
+    comparison: Optional[dict] = None   # training_report.compare with the model before it
 
     def summary(self) -> str:
         # ASCII only, for the same reason the run's prints are: this string
@@ -512,7 +513,8 @@ def train(dataset_dir: str,
           pretrained: bool = True,
           progress: Optional[Callable] = None,
           should_stop: Optional[Callable] = None,
-          on_epoch: Optional[Callable] = None) -> TrainingResult:
+          on_epoch: Optional[Callable] = None,
+          previous_weights: str = "") -> TrainingResult:
     """Train a small detector and leave it in ``output_dir``.
 
     ``progress`` is called with a :class:`Progress` per step; ``should_stop``
@@ -520,6 +522,9 @@ def train(dataset_dir: str,
     True; ``on_epoch`` receives an :class:`EpochReport` after each epoch, with
     a detector for showing what the model finds so far. All plain callables,
     so nothing here depends on a UI framework.
+
+    ``previous_weights`` is the checkpoint this run should improve on; both are
+    scored on the same held-back pictures (``TrainingResult.comparison``).
 
     Raises ``Cancelled`` if stopped, and lets any other failure propagate — a
     training run that swallows its own errors and returns a half-trained model
@@ -700,8 +705,9 @@ def train(dataset_dir: str,
 
     labels_path = write_labels_sidecar(
         os.path.join(output_dir, "labels.json"), class_names)
-    report_path = _report(model, weights_path, device, class_names, image_size,
-                          dataset_dir, output_dir, should_stop)
+    report_path, comparison = _report(
+        model, weights_path, device, class_names, image_size,
+        dataset_dir, output_dir, should_stop, previous_weights)
 
     return TrainingResult(
         weights_path=weights_path,
@@ -717,12 +723,14 @@ def train(dataset_dir: str,
         val_images_per_second=val_images / val_seconds if val_seconds > 0 else 0.0,
         loop_seconds=train_seconds + val_seconds,
         report_path=report_path,
+        comparison=comparison,
     )
 
 
 def _report(model, weights_path, device, class_names, image_size,
-            dataset_dir, output_dir, should_stop) -> str:
-    """Score the weights that were kept, not the last epoch's. → page path or ""
+            dataset_dir, output_dir, should_stop, previous_weights="") -> tuple:
+    """Score the weights that were kept, not the last epoch's.
+    → (page path or "", comparison or None)
 
     A report must never cost a finished run its model, so a failure is said
     and swallowed.
@@ -734,14 +742,24 @@ def _report(model, weights_path, device, class_names, image_size,
         # Written by this run minutes ago; see export_yolox.load_checkpoint.
         kept = torch.load(weights_path, map_location="cpu", weights_only=False)
         model.load_state_dict(kept["model"])
+        previous = None
+        if previous_weights and os.path.exists(previous_weights):
+            old = torch.load(previous_weights, map_location="cpu", weights_only=False)
+            shape = tuple(old["image_size"])
+            earlier = _build_exp(dataset_dir, len(old["class_names"]), old["size"],
+                                 shape, 1, 0, 1).get_model()
+            earlier.load_state_dict(old["model"])
+            previous = (_LiveDetector(earlier.to(device), device, old["class_names"], shape),
+                        old["class_names"])
         result = report_run(_LiveDetector(model, device, class_names, image_size),
-                            dataset_dir, output_dir, class_names, should_stop=should_stop)
+                            dataset_dir, output_dir, class_names, should_stop=should_stop,
+                            previous=previous)
         for line in findings(result["confusion"]) if result["confusion"] else []:
             print("[train] " + line.encode("ascii", "replace").decode("ascii"))
-        return result["path"]
+        return result["path"], result["comparison"]
     except Exception as e:  # noqa: BLE001
         print(f"[train] no report ({type(e).__name__}: {e})")
-        return ""
+        return "", None
 
 
 def _validate(model, loader, device, check_stop) -> float:

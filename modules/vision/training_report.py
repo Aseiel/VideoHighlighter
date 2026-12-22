@@ -31,6 +31,9 @@ from typing import Callable, Iterable, Optional, Sequence
 
 OK, WARN, BAD = "ok", "warn", "bad"
 
+# What fixes a finding (``label_fixes`` does the work, ``ui.label_fixer`` asks).
+EMPTY, EXAMPLES, REDRAW, IN_USE, TEST = "empty", "examples", "redraw", "in_use", "test"
+
 NOTHING = "nothing"             # the extra row and column of the matrix
 MATCH_IOU = 0.45                # overlap at which a find counts as the marked thing
 SCORE_THR = 0.3                 # what the app itself shows
@@ -58,13 +61,12 @@ class Picture:
 def from_store(store, val_fraction: Optional[float] = None) -> list:
     """Pictures of a ``LabelStore``, split the way ``build_dataset`` will."""
     from modules.vision.label_store import (
-        DEFAULT_VAL_FRACTION, segments, source_of, split_by_source)
+        DEFAULT_VAL_FRACTION, source_of, split_store)
 
-    usable = store.accepted() + store.negatives()
     fraction = DEFAULT_VAL_FRACTION if val_fraction is None else val_fraction
     pictures: dict = {}
     for split, groups in zip(("train", "val"),
-                             split_by_source(segments(usable), val_fraction=fraction)):
+                             split_store(store, val_fraction=fraction)):
         for group in groups:
             for b in group:
                 pic = pictures.setdefault(
@@ -104,30 +106,23 @@ def from_dataset(dataset_dir: str) -> list:
 
 def from_labeler_folder(folder: str) -> list:
     """Pictures of every ``tools/labeler.py`` export under ``folder``."""
-    from modules.vision.label_store import from_labeler_export, source_of
+    from modules.vision.label_fixes import read_labeler_folder
+    from modules.vision.label_store import source_of
 
     pictures: dict = {}
-    for root, _, names in os.walk(folder):
-        for name in sorted(names):
-            if not name.endswith(".json"):
-                continue
-            try:
-                boxes = from_labeler_export(os.path.join(root, name))
-            except (ValueError, KeyError, TypeError, AttributeError, IndexError):
-                continue                        # some other JSON, or an empty export
-            for b in boxes:
-                pic = pictures.setdefault((b.video, b.time), Picture(source_of(b.video)))
-                pic.boxes.append((b.class_name, *b.box))
-    # The same frame may sit in more than one export.
-    for pic in pictures.values():
-        pic.boxes = list(dict.fromkeys(pic.boxes))
+    for b in read_labeler_folder(folder)[0]:
+        pic = pictures.setdefault((b.video, b.time), Picture(source_of(b.video)))
+        pic.boxes.append((b.class_name, *b.box))
     return list(pictures.values())
 
 
 # ── health ───────────────────────────────────────────────────────────────
 
-def _check(level: str, name: str, detail: str, fix: str = "") -> dict:
-    return {"level": level, "name": name, "detail": detail, "fix": fix}
+def _check(level: str, name: str, detail: str, fix: str = "", kind: str = "",
+           classes: Sequence = ()) -> dict:
+    """``kind`` and ``classes`` say which fix answers it (``label_fixes``)."""
+    return {"level": level, "name": name, "detail": detail, "fix": fix,
+            "kind": kind, "classes": list(classes)}
 
 
 def _pct(part: float, whole: float) -> int:
@@ -170,12 +165,13 @@ def health(pictures: Sequence) -> dict:
             BAD, "No empty pictures",
             f"All {len(pictures)} pictures contain something to find, so the model never "
             "sees what to stay quiet on and will find things in furniture and walls.",
-            "Add pictures with nothing in them, from ordinary scenes of the same videos."))
+            "Add pictures with nothing in them, from ordinary scenes of the same videos.",
+            EMPTY))
     elif empty < SOLID_EMPTY * len(pictures):
         checks.append(_check(
             WARN, "Few empty pictures",
             f"{empty} of {len(pictures)} pictures have nothing in them.",
-            "Aim for about one in ten."))
+            "Aim for about one in ten.", EMPTY))
     else:
         checks.append(_check(OK, "Empty pictures",
                              f"{empty} of {len(pictures)} have nothing in them."))
@@ -185,17 +181,18 @@ def health(pictures: Sequence) -> dict:
         if r["boxes"] < SOLID_BOXES:
             checks.append(_check(
                 BAD if r["boxes"] < MIN_BOXES else WARN, f"{name}: few examples",
-                f"{r['boxes']} marked.", f"Aim for {SOLID_BOXES} or more."))
+                f"{r['boxes']} marked.", f"Aim for {SOLID_BOXES} or more.", EXAMPLES, [name]))
         if r["sources"] < SOLID_SOURCES:
             checks.append(_check(
                 BAD if r["sources"] < MIN_SOURCES else WARN, f"{name}: few videos",
                 f"It comes from {r['sources']} video(s), so the model learns those scenes "
-                "along with it.", "Add examples from other videos rather than more from these."))
+                "along with it.", "Add examples from other videos rather than more from these.",
+                EXAMPLES, [name]))
         if r["largest_source"] > MAX_ONE_SOURCE and r["sources"] >= MIN_SOURCES:
             checks.append(_check(
                 WARN, f"{name}: one video dominates",
                 f"{round(100 * r['largest_source'])}% of its pictures come from one video.",
-                "Balance it with examples from others."))
+                "Balance it with examples from others.", EXAMPLES, [name]))
 
     fixed = [r["class"] for r in rows if r["same_size"] > SAME_SIZE and r["boxes"] >= 10]
     if fixed:
@@ -203,13 +200,14 @@ def health(pictures: Sequence) -> dict:
             BAD, "Boxes are all one size",
             f"{', '.join(fixed)}: most boxes have exactly the same size, as clicks turned "
             "into boxes do. The model learns that size, not the size of the thing.",
-            "Draw the boxes around what is really there."))
+            "Draw the boxes around what is really there.", REDRAW, fixed))
 
     if len(rows) > 1 and rows[0]["boxes"] > MAX_IMBALANCE * rows[-1]["boxes"]:
         checks.append(_check(
             WARN, "Uneven classes",
             f"{rows[0]['class']} has {rows[0]['boxes']} examples, {rows[-1]['class']} "
-            f"only {rows[-1]['boxes']}.", "Add to the small one."))
+            f"only {rows[-1]['boxes']}.", "Add to the small one.", EXAMPLES,
+            [rows[-1]["class"]]))
 
     have = Counter(n for p in pictures for n in {b[0] for b in p.boxes})
     both = Counter(c for p in pictures
@@ -221,7 +219,7 @@ def health(pictures: Sequence) -> dict:
                 f"In {_pct(n, max(have[a], have[b]))}% of their pictures. The model learns "
                 "that both are in view; it cannot learn which one matters at that moment.",
                 "If that is the question, make it the class: mark the one in use "
-                "differently from the one that is only visible."))
+                "differently from the one that is only visible.", IN_USE, [a, b]))
 
     val = [p for p in pictures if p.split == "val"]
     if any(p.split for p in pictures):
@@ -231,13 +229,13 @@ def health(pictures: Sequence) -> dict:
             checks.append(_check(
                 BAD, "Nothing held back",
                 "There are no pictures to check the model on.",
-                "Add examples from another video."))
+                "Add examples from another video.", TEST))
         elif shared:
             checks.append(_check(
                 WARN if shared < len(val) / 2 else BAD, "The check is too easy",
                 f"{shared} of {len(val)} held-back pictures come from videos the model "
                 "also trains on, so its score will look better than it is.",
-                "Label five or more videos; whole videos are then held back."))
+                "Label five or more videos; whole videos are then held back.", TEST))
         else:
             checks.append(_check(OK, "Held-back videos",
                                  f"{len(val)} pictures from videos it never trains on."))
@@ -360,6 +358,85 @@ def findings(conf: dict) -> list:
     return [text for _, text in sorted(out, key=lambda x: -x[0])]
 
 
+# ── one run against the one before ───────────────────────────────────────
+
+BETTER, SAME, WORSE, MIXED = "better", "same", "worse", "mixed"
+CLEAR = 2.0             # standard deviations before a difference is not luck
+
+
+def compare(before: dict, after: dict) -> Optional[dict]:
+    """Two models on the *same* pictures. ``None`` when they know different classes.
+
+    A difference is only called one when it is larger than chance would make
+    it on this many pictures; a small held-out set moves by a few finds
+    whatever is done to the labels.
+    """
+    if set(before["labels"]) != set(after["labels"]):
+        return None
+
+    def totals(conf):
+        n = len(conf["labels"]) - 1
+        return (sum(conf["matrix"][i][i] for i in range(n)),
+                sum(conf["matrix"][i][n] for i in range(n)),
+                sum(c["marked"] for c in conf["classes"]),
+                sum(conf["matrix"][i][j] for i in range(n) for j in range(n) if i != j))
+
+    right0, false0, marked, mixed0 = totals(before)
+    right1, false1, _, mixed1 = totals(after)
+    spread = sum(r * (1 - r / marked) for r in (right0, right1)) if marked else 0
+    found = (right1 - right0) / max(1.0, spread) ** 0.5
+    noise = (false1 - false0) / max(1.0, false0 + false1) ** 0.5
+    up, down = found >= CLEAR or noise <= -CLEAR, found <= -CLEAR or noise >= CLEAR
+    verdict = MIXED if up and down else BETTER if up else WORSE if down else SAME
+    old = {c["class"]: c for c in before["classes"]}
+    return {"verdict": verdict, "marked": marked, "right": [right0, right1],
+            "false": [false0, false1], "mixed_up": [mixed0, mixed1],
+            "classes": [{"class": c["class"], "marked": c["marked"],
+                         "right": [old[c["class"]]["right"], c["right"]],
+                         "false": [_false(before, c["class"]), _false(after, c["class"])]}
+                        for c in after["classes"]]}
+
+
+def _false(conf: dict, name: str) -> int:
+    return conf["matrix"][conf["labels"].index(name)][-1]
+
+
+def verdict_text(comparison: Optional[dict]) -> str:
+    if not comparison:
+        return ""
+    c = comparison
+    return {BETTER: "Clearly better than the model before it.",
+            WORSE: "Clearly worse than the model before it.",
+            MIXED: "Better in one way and worse in another.",
+            SAME: "No clear change: the difference is small enough to be chance.",
+            }[c["verdict"]] + (
+        f" Found {c['right'][0]} \u2192 {c['right'][1]} of {c['marked']}, "
+        f"finds on nothing {c['false'][0]} \u2192 {c['false'][1]}, "
+        f"mix-ups {c['mixed_up'][0]} \u2192 {c['mixed_up'][1]}.")
+
+
+def history(runs_dir: str) -> list:
+    """Every run under ``runs_dir`` that left a report, oldest first."""
+    out = []
+    for name in sorted(os.listdir(runs_dir)) if os.path.isdir(runs_dir) else []:
+        try:
+            with open(os.path.join(runs_dir, name, "report.json"), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        conf, comparison = data.get("confusion"), data.get("comparison")
+        if not conf:
+            continue
+        n = len(conf["labels"]) - 1
+        out.append({"run": name, "marked": sum(c["marked"] for c in conf["classes"]),
+                    "right": sum(c["right"] for c in conf["classes"]),
+                    "false": sum(conf["matrix"][i][n] for i in range(n)),
+                    "verdict": comparison["verdict"] if comparison else "",
+                    "text": verdict_text(comparison),
+                    "page": os.path.join(runs_dir, name, "report.html")})
+    return out
+
+
 # ── the page ─────────────────────────────────────────────────────────────
 
 _CSS = """
@@ -409,9 +486,16 @@ def _matrix_html(conf: dict) -> str:
 
 
 def write_html(path: str, health_result: Optional[dict] = None,
-               conf: Optional[dict] = None, title: str = "Training report") -> str:
+               conf: Optional[dict] = None, title: str = "Training report",
+               comparison: Optional[dict] = None) -> str:
     e = html.escape
     parts = [f"<h1>{e(title)}</h1>"]
+    if comparison:
+        parts += ["<h2>Against the model before it</h2>",
+                  f"<p>{e(verdict_text(comparison))} Both were checked on the same pictures.</p>",
+                  _table(["Class", "Marked", "Found before", "now", "On nothing before", "now"],
+                         [[c["class"], c["marked"], *c["right"], *c["false"]]
+                          for c in comparison["classes"]])]
     if conf:
         def share(v):
             return "–" if v is None else f"{v:.0%}"
@@ -449,16 +533,26 @@ def write_html(path: str, health_result: Optional[dict] = None,
 
 
 def report_run(detector, dataset_dir: str, output_dir: str, class_names: Sequence,
-               should_stop: Optional[Callable] = None) -> dict:
+               should_stop: Optional[Callable] = None, previous=None) -> dict:
     """What a finished training run leaves beside its weights: ``report.html``
-    for a person, ``report.json`` for comparing one round with the next."""
+    for a person, ``report.json`` for the history.
+
+    ``previous`` is ``(detector, class_names)`` of the model before this one.
+    It is run again here, on today's held-back pictures: comparing with the
+    score it got at the time would compare two different tests.
+    """
     result = {"health": health(from_dataset(dataset_dir)),
               "confusion": confusion(detector, dataset_dir, class_names,
-                                     should_stop=should_stop)}
+                                     should_stop=should_stop),
+              "comparison": None}
+    if previous and result["confusion"] and set(previous[1]) == set(class_names):
+        before = confusion(previous[0], dataset_dir, class_names, should_stop=should_stop)
+        result["comparison"] = compare(before, result["confusion"]) if before else None
     with open(os.path.join(output_dir, "report.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
     result["path"] = write_html(os.path.join(output_dir, "report.html"),
-                                result["health"], result["confusion"])
+                                result["health"], result["confusion"],
+                                comparison=result["comparison"])
     return result
 
 

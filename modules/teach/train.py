@@ -48,6 +48,10 @@ def is_better(candidate: dict, incumbent: Optional[dict]) -> bool:
         return True
     if "balanced_accuracy" in candidate:
         return candidate["balanced_accuracy"] > incumbent.get("balanced_accuracy", -1.0)
+    # Both models on the same held-back pictures; a loss from another round may
+    # have been measured on different ones.
+    if candidate.get("against_previous"):
+        return candidate["against_previous"] == "better"
     if "best_val_loss" in candidate:
         return candidate["best_val_loss"] < incumbent.get("best_val_loss", float("inf"))
     return False
@@ -166,14 +170,17 @@ def train_objects(project: Project, run_dir: str, *, epochs: int,
                   progress: Optional[Callable] = None) -> dict:
     from training.train_yolox_run import train
 
+    incumbent = installed_round(project) or {}
     result = train(project.path(DATASET_DIR), run_dir, epochs=epochs,
-                   progress=progress)
+                   progress=progress,
+                   previous_weights=(incumbent.get("metrics") or {}).get("weights", ""))
     return {"best_val_loss": float(result.best_val_loss),
             "epochs": int(result.epochs_completed),
             "device": result.device,
             "weights": result.weights_path,
             "labels": result.labels_path,
             "report": result.report_path,
+            "against_previous": (result.comparison or {}).get("verdict", ""),
             "classes": list(result.class_names),
             "minutes": round(result.seconds / 60.0, 1)}
 

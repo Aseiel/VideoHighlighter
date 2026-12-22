@@ -189,17 +189,19 @@ def test_a_run_leaves_a_report(tmp_path):
 
 # ── the buttons ──────────────────────────────────────────────────────────
 
-def test_the_window_opens_both_pages(tmp_path, monkeypatch):
+def test_the_window_opens_the_check_and_the_report(tmp_path, monkeypatch):
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
+    from modules.ui import label_fixer
     from modules.ui import training_panel as panel
     from modules.vision.label_store import LabelStore
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
     opened = []
-    monkeypatch.setattr(panel, "QDesktopServices",
-                        SimpleNamespace(openUrl=lambda url: opened.append(url.toLocalFile())))
+    services = SimpleNamespace(openUrl=lambda url: opened.append(url.toLocalFile()))
+    monkeypatch.setattr(panel, "QDesktopServices", services)
+    monkeypatch.setattr(label_fixer, "QDesktopServices", services)
     store = LabelStore(str(tmp_path / "labels.json"))
     store.extend(_labels("ab"))
     store.save()
@@ -208,8 +210,11 @@ def test_the_window_opens_both_pages(tmp_path, monkeypatch):
     section._load_store(str(tmp_path / "labels.json"))
     assert section.health_btn.isEnabled()
     section._check_examples()
+    assert section._fixer.isVisible()
+    section._fixer.open_page()
     section._last_export = SimpleNamespace(report_path=str(tmp_path / "report.html"))
     section._open_report()
     assert [p.rsplit("/", 1)[-1] for p in opened] == ["examples.html", "report.html"]
     assert (tmp_path / "training_run" / "examples.html").exists()
+    section._fixer.close()
     section.deleteLater()
