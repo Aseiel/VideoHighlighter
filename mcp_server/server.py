@@ -263,6 +263,16 @@ def build_server(jobs=None):
         it returns once the new app answers (back_after_s), up to two minutes."""
         return tools.restart_app(wait=wait)
 
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                          idempotentHint=False, openWorldHint=False))
+    def check_examples(path: str, start: bool = True) -> dict:
+        """Open a file of labelled boxes (labels.json) in the running app, in the
+        window that says what is wrong with it and has a Fix button for each
+        finding. With start (default) it goes straight to the pictures whose
+        first guess nobody has confirmed yet, so the user can begin at once.
+        Returns the findings' names. The user does the labelling."""
+        return tools.check_examples(path, start=start)
+
     @mcp.tool(annotations=read_only)
     def dataset_health(dataset: str, aliases: Optional[str] = None) -> dict:
         """Is a hand-sorted training dataset healthy? dataset is the folder

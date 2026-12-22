@@ -71,6 +71,7 @@ Leave out `--scope user` to register it for the current project only. Run
 | `show_report` | Show an HTML report beside the open app's timeline viewer, in its Report tab or a window of its own; the times the page marks move the playhead (docs/REPORT-PANEL.md). Pro (needs the live link) |
 | `set_overlay` | Switch the open viewer's overlay (off, cache, realtime, precomp) and boxes or outlines, optionally at a moment, to show what a detector found. Pro (needs the live link) |
 | `restart_app` | Restart the running app so changed code runs, reopening the video and moment it showed; refused while work is in progress. Both editions (needs the live link) |
+| `check_examples` | Open a file of labelled boxes in the running app's check window, at the pictures that wait to be checked |
 | `start_counter_check` | Read an on-screen counter: when each value appears, and which of a run's clips cover them (job). Pro |
 | `start_counter_guided_run` | One clip per counter value, placed where the action model scores the chosen classes highest near it (job). Pro |
 | `dataset_health` | A hand-sorted training dataset: what would skew it, and which classes need more videos |

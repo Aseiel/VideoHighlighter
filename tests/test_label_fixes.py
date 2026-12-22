@@ -222,6 +222,24 @@ def test_working_through_pictures_saves_each_answer(ui, tmp_path):
     queue.deleteLater()
 
 
+def test_going_back_shows_what_was_saved(ui, tmp_path):
+    store = _store(tmp_path, films="abcd", per=1)
+    keys = fixes.with_all(store, ["cat", "dog"])
+    unreadable = keys[1]
+    queue = ui.PictureQueue(store.path, keys, ["cat", "dog"], "",
+                            read=lambda *k: None if k == unreadable else _frame(*k))
+    assert not queue.back_button.isEnabled()
+    queue.nothing()                         # by mistake
+    assert queue.at == 2 and queue.back_button.isEnabled()
+    queue.back()                            # over the one that cannot be read
+    assert queue.at == 0 and queue.canvas.items() == []
+    queue.nothing()
+    assert queue.saved == 1                 # one picture, answered twice
+    queue.back()
+    queue.back()                            # nothing before the first
+    assert queue.at == 0
+
+
 def test_enter_on_an_untouched_new_picture_does_not_call_it_empty(ui, tmp_path):
     store = _store(tmp_path)
     queue = ui.PictureQueue(store.path, [("new.mp4", 1.0)], ["cat"], "", read=_frame)
@@ -263,6 +281,28 @@ def test_first_guesses_wait_for_a_person(ui, tmp_path, monkeypatch):
     assert len(fixes.to_check(after)) == 1
     assert len(report.from_store(after)) == before + 1
     assert [b.source for b in after.accepted() if b.class_name == "bird"] == ["hand"]
+
+
+def test_the_check_opens_from_outside(ui, tmp_path, monkeypatch):
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtTest import QTest
+    from modules.ui import training_panel as tp
+    store = LabelStore(str(tmp_path / "labels.json"))
+    store.add(LabelledBox(video="a.mp4", time=1.0, class_name="cat",
+                          box=(.2, .2, .1, .1), source="guess"))
+    store.save()
+    fixed = []
+    monkeypatch.setattr(ui.LabelFixer, "fix", lambda self, check: fixed.append(check["kind"]))
+    panel = tp.TrainingPanel()
+    out = panel.check_examples(store.path)
+    assert out["started"] and out["findings"][0].startswith("1 ")
+    assert panel.objects.health_btn.isEnabled()         # nothing accepted yet, still openable
+    assert not panel.objects.train_btn.isEnabled()
+    assert fixed == []                                  # answers first, opens after
+    QTest.qWait(400)
+    QCoreApplication.processEvents()
+    assert fixed == [report.TO_CHECK]
+    panel.objects._fixer.close()
 
 
 def test_new_class_names_are_offered_first(ui, tmp_path, monkeypatch):

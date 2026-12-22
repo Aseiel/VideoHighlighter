@@ -57,7 +57,7 @@ class PictureQueue(QDialog):
         self.setWindowTitle("Fix the examples")
         self.store_path, self.keys, self.read = store_path, list(keys), read
         self.classes, self.current = list(classes), current or list(classes)[0]
-        self.at, self.saved, self.canvas = -1, 0, None
+        self.at, self.answered, self.canvas = -1, set(), None
 
         note = QLabel(intro + "\n\nDrag an edge or corner to fit a box, drag inside it to move it, "
                       "drag on the picture to draw a new one, Delete removes the picked one. "
@@ -79,6 +79,7 @@ class PictureQueue(QDialog):
         self.holder = QVBoxLayout()
         row = QHBoxLayout()
         for text, tip, slot, key in (
+                ("Back (B)", "The picture before this one, as it was saved.", self.back, "B"),
                 ("Save and next (Enter)", "Keep these boxes.", self.save, "Return"),
                 ("Nothing here (N)", "There is nothing to find in this picture.",
                  self.nothing, "N"),
@@ -89,6 +90,8 @@ class PictureQueue(QDialog):
             button.clicked.connect(slot)
             QShortcut(QKeySequence(key), self, activated=slot)
             row.addWidget(button)
+            if slot == self.back:
+                self.back_button = button
         row.addStretch(1)
         stop = QPushButton("Stop here")
         stop.setAutoDefault(False)
@@ -113,17 +116,34 @@ class PictureQueue(QDialog):
         self.class_buttons[index].setChecked(True)
         self.current = self.classes[index]
 
+    @property
+    def saved(self) -> int:
+        """Pictures answered, each once however often it was gone back to."""
+        return len(self.answered)
+
     def next(self) -> None:
+        at = self.at + 1
+        while at < len(self.keys):
+            frame = self.read(*self.keys[at])
+            if frame is not None:
+                self._show(at, frame)
+                return
+            at += 1
+        self.accept()
+
+    def back(self) -> None:
+        """The readable picture before this one; changes here are not saved."""
+        for at in range(self.at - 1, -1, -1):
+            frame = self.read(*self.keys[at])
+            if frame is not None:
+                self._show(at, frame)
+                return
+
+    def _show(self, at: int, frame) -> None:
         from modules.teach.review_window import BoxCanvas
 
-        while True:
-            self.at += 1
-            if self.at >= len(self.keys):
-                self.accept()
-                return
-            frame = self.read(*self.keys[self.at])
-            if frame is not None:
-                break
+        self.at = at
+        self.back_button.setEnabled(at > 0)
         if self.canvas is not None:
             self.holder.removeWidget(self.canvas)
             self.canvas.deleteLater()
@@ -143,7 +163,7 @@ class PictureQueue(QDialog):
 
     def _write(self, items) -> None:
         fixes.save_picture(self.store_path, self.keys[self.at], items)
-        self.saved += 1
+        self.answered.add(self.at)
         self.next()
 
     def save(self) -> None:

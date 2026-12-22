@@ -38,7 +38,7 @@ HAS_EXAMPLE_SEARCH = tools.has_example_search()
 EXPECTED_TOOLS = {
     "get_info", "probe_video", "scan_folder", "get_config",
     "start_highlight_run", "start_visual_search", "more_like_these",
-    "set_timeline_clips", "seek_timeline", "set_overlay", "restart_app", "show_report",
+    "set_timeline_clips", "seek_timeline", "set_overlay", "restart_app", "check_examples", "show_report",
     "start_expression_scan",
     "get_job", "list_jobs", "cancel_job",
     "dataset_health", "plan_reviewed_video", "add_reviewed_video",

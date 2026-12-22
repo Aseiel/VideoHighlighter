@@ -740,6 +740,22 @@ def set_overlay(video_path: str, mode: str = "cache", shape: Optional[str] = Non
     return {"live": True, **result}
 
 
+def check_examples(path: str, start: bool = True) -> dict:
+    """Open a file of labelled boxes in the running app's check window."""
+    try:
+        live_link = _edition_module("modules.system.live_link")
+    except ImportError:
+        return {"live": False, "why": "this edition has no live link"}
+    try:
+        result = live_link.send("check_examples", {"path": os.path.abspath(path),
+                                                   "start": bool(start)}, timeout=30.0)
+    except live_link.LiveLinkError as e:
+        return {"live": False, "why": str(e)}
+    if result is None:
+        return {"live": False, "why": "the app is not running"}
+    return {"live": True, **result}
+
+
 def restart_app(wait: bool = True, timeout: float = 120.0, *,
                 sleep=time.sleep, clock=time.monotonic) -> dict:
     """Ask the running app to close and start again (so code changed on disk

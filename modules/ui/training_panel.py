@@ -509,8 +509,9 @@ class ObjectTrainingSection(QWidget):
         self.store_label.setText(os.path.basename(path))
         self.store_label.setStyleSheet("")
         counts = store.counts()
-        self.health_btn.setEnabled(bool(counts))
         pending = len(store.pending())
+        # First guesses are confirmed in that window, so they open it too.
+        self.health_btn.setEnabled(bool(counts or pending))
 
         if counts:
             described = ", ".join(f"{name} ({n})" for name, n in sorted(counts.items()))
@@ -1388,6 +1389,29 @@ class TrainingPanel(QWidget):
         layout.addWidget(self._hardware_label())
         layout.addWidget(tabs)
         self.setLayout(layout)
+        self.tabs = tabs
+
+    def check_examples(self, path: str, start: bool = True) -> dict:
+        """Open a file of boxes and its check, as the buttons would. ``start``
+        goes straight to the pictures that wait to be checked, if any."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from modules.vision.training_report import TO_CHECK
+
+        if QApplication.activeModalWidget() is not None:
+            raise RuntimeError("A window in the app is waiting for an answer; close it first.")
+        self.tabs.setCurrentWidget(self.objects)
+        self.objects._load_store(path)
+        self.objects._check_examples()
+        fixer = self.objects._fixer
+        fixer.raise_()
+        fixer.activateWindow()
+        waiting = next((c for c, _ in fixer.fix_buttons if c["kind"] == TO_CHECK), None)
+        if waiting and start:
+            # Later, because it stays open until the person is done.
+            QTimer.singleShot(200, lambda: fixer.fix(waiting))
+        return {"path": path, "findings": [c["name"] for c in fixer.result["checks"]],
+                "started": bool(waiting and start)}
 
     @staticmethod
     def _hardware_label() -> QLabel:

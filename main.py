@@ -3408,7 +3408,8 @@ class VideoHighlighterGUI(QWidget):
         try:
             from modules.system.live_link import LiveLinkServer
             self._live_link = LiveLinkServer(
-                {"ping": self._live_ping, "restart": self._live_restart},
+                {"ping": self._live_ping, "check_examples": self._live_check_examples,
+                 "restart": self._live_restart},
                 parent=self)
         except Exception as e:  # noqa: BLE001 - the app works without it
             print(f"⚠️ Live link not started: {e}")
@@ -3456,6 +3457,16 @@ class VideoHighlighterGUI(QWidget):
         return {"app": "VideoHighlighter", "edition": __edition__,
                 "version": __version__, "timeline_video": video,
                 "viewer_opening": bool(getattr(self, "_timeline_opening", False))}
+
+    def _live_check_examples(self, args):
+        """Open a file of labelled boxes in the Train tab's check window."""
+        path = os.path.abspath(str(args.get("path") or ""))
+        if not os.path.isfile(path):
+            raise RuntimeError(f"No such file: {path}")
+        panel = getattr(self, "training_panel", None)
+        if panel is None:
+            raise RuntimeError("The Train tab is not available in this installation.")
+        return panel.check_examples(path, start=bool(args.get("start", True)))
 
     def _live_restart(self, args):
         """Close and start again, so code changed on disk is the code running.
