@@ -210,49 +210,30 @@ def _probe(body: str):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def test_the_learning_rate_is_never_left_at_zero():
-    """The bug that made this module look like it worked while doing nothing.
-
-    ``Exp.get_optimizer`` builds the optimizer at ``warmup_lr``, which is 0
-    whenever warmup is enabled — YOLOX's own trainer raises it from the
-    scheduler on every iteration. Without that, every step runs at lr=0: the
-    weights never move, the training loss still wanders because augmentation is
-    random, and the only symptom is a validation loss identical to four decimal
-    places.
-
-    So this pins both halves: that the trap is still there (the optimizer does
-    start at zero), and that the scheduler this module drives lifts it.
-    """
-    out = _probe("""
-from training.train_yolox_run import _build_exp
-exp = _build_exp("unused", num_classes=3, size="tiny",
-                 image_size=(416, 416), batch_size=8, workers=0, epochs=6)
-exp.basic_lr_per_img = 0.01 / 8
-exp.get_model()                      # get_optimizer groups exp.model's params
-opt = exp.get_optimizer(8)
-sched = exp.get_lr_scheduler(exp.basic_lr_per_img * 8, 6)
-print(json.dumps({"optimizer_lr": opt.param_groups[0]["lr"],
-                  "first": sched.update_lr(1),
-                  "last": sched.update_lr(36)}))
-""")
-    assert out["optimizer_lr"] == 0.0, (
-        "YOLOX no longer starts at warmup_lr — the scheduler wiring in train() "
-        "may now be redundant, but verify before removing it")
-    assert out["first"] > 0.0, "the scheduler left the rate at zero"
-    assert out["last"] > 0.0, "the rate collapsed to zero before the end"
+def test_the_learning_rate_warms_up_and_decays():
+    from training.train_yolox_run import FINAL_LR, lr_factor
+    path = [lr_factor(p, 100) for p in (0.1, 1.5, 3, 50, 100)]
+    assert 0 < path[0] < path[1] < path[2] and path[2] > path[3] > path[4]
+    assert path[4] == pytest.approx(FINAL_LR)
+    assert all(lr_factor(p / 10, 1) > 0 for p in range(1, 11))     # a one-round run learns too
 
 
-def test_the_epoch_count_reaches_the_scheduler():
-    """max_epoch shapes the cosine decay, so a stubbed value flattens it."""
-    out = _probe("""
-from training.train_yolox_run import _build_exp
-exp = _build_exp("unused", num_classes=1, size="tiny",
-                 image_size=(416, 416), batch_size=4, workers=0, epochs=42)
-print(json.dumps({"max_epoch": exp.max_epoch, "warmup": exp.warmup_epochs}))
-""")
-    assert out["max_epoch"] == 42
-    # Short runs must not spend a quarter of their life warming up.
-    assert out["warmup"] <= 5
+def test_norms_and_biases_are_not_decayed():
+    torch = pytest.importorskip("torch")
+    if not isinstance(getattr(torch, "__version__", None), str):
+        pytest.skip("torch is a stand-in here")
+    from training.train_yolox_run import _optimizer
+    model = torch.nn.Sequential(torch.nn.Conv2d(3, 4, 3), torch.nn.BatchNorm2d(4))
+    decayed, plain = _optimizer(model, 0.001).param_groups
+    assert len(decayed["params"]) == 1 and len(plain["params"]) == 3
+    assert plain["weight_decay"] == 0 and decayed["initial_lr"] == 0.001
+
+
+def test_slivers_left_by_cropping_are_dropped():
+    np = pytest.importorskip("numpy")
+    from training.train_yolox_run import _whole_enough
+    boxes = np.array([[0, 0, 50, 40, 0], [0, 0, 2, 40, 0], [0, 0, 100, 5, 0]], float)
+    assert list(_whole_enough(boxes)) == [True, False, False]
 
 
 def test_validation_keeps_its_labels():

@@ -274,6 +274,10 @@ class Project:
         project.task = task
         project.name = name or project.name
         project.created = time.time()
+        if task != ACTIONS:
+            # A detector learns from pictures that differ every round, and stops
+            # by itself when it no longer improves; 30 is not enough to get there.
+            project.settings.epochs = 100
         os.makedirs(project.root, exist_ok=True)
         project.save()
         return project

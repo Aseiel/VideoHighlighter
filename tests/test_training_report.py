@@ -233,3 +233,41 @@ def test_score_reads_the_class_names_beside_the_model(tmp_path, monkeypatch):
     assert tr.main(["score", str(tmp_path / "m.xml"), str(tmp_path),
                     "--out", str(tmp_path / "r.html")]) == 0
     assert seen == [["cat"]]
+
+
+def _dataset(tmp_path, monkeypatch, marked):
+    np = pytest.importorskip("numpy")
+    import cv2
+    (tmp_path / "annotations").mkdir()
+    (tmp_path / "annotations" / "val.json").write_text(json.dumps({
+        "images": [{"id": i, "file_name": f"{i}.jpg"} for i in range(len(marked))],
+        "annotations": [{"image_id": i, "category_id": 1, "bbox": b}
+                        for i, b in enumerate(marked) if b],
+        "categories": [{"id": 1, "name": "cat"}]}), encoding="utf-8")
+    monkeypatch.setattr(cv2, "imread", lambda path: np.zeros((100, 100, 3), "uint8"))
+
+
+def _finds(*boxes):
+    return SimpleNamespace(detect=lambda image: [
+        SimpleNamespace(class_name="cat", confidence=c, x1=x, y1=y, x2=x + w, y2=y + h)
+        for c, x, y, w, h in boxes])
+
+
+def test_average_precision(tmp_path, monkeypatch):
+    from modules.vision.training_report import average_precision
+    _dataset(tmp_path, monkeypatch, [[0, 0, 50, 50], [0, 0, 50, 50]])
+    score = lambda *b: average_precision(_finds(*b), str(tmp_path), ["cat", "dog"])  # noqa: E731
+    assert score((.9, 0, 0, 50, 50))["map"] == pytest.approx(1)
+    assert score()["map50"] == 0
+    # A wrong find below the right ones costs nothing; above them it does.
+    assert score((.9, 0, 0, 50, 50), (.1, 60, 60, 9, 9))["map50"] == pytest.approx(1)
+    assert score((.1, 0, 0, 50, 50), (.9, 60, 60, 9, 9))["map50"] == pytest.approx(.5)
+    # The same thing found twice is right once.
+    assert score((.9, 0, 0, 50, 50), (.8, 0, 0, 50, 49))["map50"] == pytest.approx(1)
+    loose = score((.9, 0, 0, 50, 35))
+    assert loose["map50"] == pytest.approx(1) and loose["map"] == pytest.approx(.5, abs=.11)
+
+
+def test_no_check_set_means_no_score(tmp_path):
+    from modules.vision.training_report import average_precision
+    assert average_precision(_finds(), str(tmp_path), ["cat"]) is None

@@ -307,9 +307,9 @@ class ObjectTrainingSection(QWidget):
     model_installed = Signal(object)     # ExportResult, for the host to react to
     _device_found = Signal(str, str)     # from the probe thread: device, name
 
-    # Deliberately modest defaults. A first run should finish while somebody is
-    # still interested in it; the advanced section is there for the second one.
-    DEFAULT_EPOCHS = 30
+    # The most rounds it may take: a run stops by itself once it no longer gets
+    # better at finding things. Fewer than this left it half taught.
+    DEFAULT_EPOCHS = 100
     DEFAULT_BATCH = 8
 
     def __init__(self, parent=None, store_path: str = ""):
@@ -824,7 +824,7 @@ class ObjectTrainingSection(QWidget):
         if comparison:
             message += "\n" + verdict_text(comparison)
         message += ("\nThe model before it stays installed." if worse else
-                    "\nIt is installed and will be used when you run a scan.")
+                    "\nIt is installed. To scan with it, pick it as the object model.")
         self._say(message, THEME.warning if worse else THEME.success)
         self._last_export = exported
         self.report_btn.setVisible(bool(getattr(exported, "report_path", "")))

@@ -319,6 +319,70 @@ def confusion(detector, dataset_dir: str, class_names: Sequence, split: str = "v
                      empty_with_finds=noisy)
 
 
+def average_precision(detector, dataset_dir: str, class_names: Sequence,
+                      split: str = "val", should_stop: Optional[Callable] = None
+                      ) -> Optional[dict]:
+    """``{"map50", "map"}``: the usual detector scores, 0 to 1.
+
+    ``map50`` counts a find as right at half overlap; ``map`` is the mean over
+    0.5 to 0.95, so it also rewards boxes that fit. Unlike a count at one
+    confidence it does not reward a model for merely being bolder. The
+    detector should be let to answer at low confidence.
+    """
+    import cv2
+    import numpy as np
+
+    path = os.path.join(dataset_dir, "annotations", f"{split}.json")
+    if not os.path.exists(path):
+        return None
+    with open(path, "r", encoding="utf-8") as fh:
+        doc = json.load(fh)
+    names = {c["id"]: str(c["name"]) for c in doc.get("categories", [])}
+    marked: dict = defaultdict(lambda: defaultdict(list))
+    for a in doc.get("annotations", []):
+        x, y, w, h = a["bbox"]
+        marked[a["image_id"]][names.get(a["category_id"], "?")].append((x, y, x + w, y + h))
+    steps = [0.5 + 0.05 * i for i in range(10)]
+    found, total, read = defaultdict(list), Counter(), 0
+    for info in doc.get("images", []):
+        if should_stop is not None and should_stop():
+            return None
+        image = cv2.imread(os.path.join(dataset_dir, split, info["file_name"]))
+        if image is None:
+            continue
+        read += 1
+        truth = marked.get(info["id"], {})
+        total.update({name: len(boxes) for name, boxes in truth.items()})
+        used = defaultdict(set)
+        for d in sorted(detector.detect(image), key=lambda d: -d.confidence):
+            overlaps = [_iou((d.x1, d.y1, d.x2, d.y2), t) for t in truth.get(d.class_name, [])]
+            hits = []
+            for step in steps:
+                free = [(o, j) for j, o in enumerate(overlaps)
+                        if o >= step and j not in used[d.class_name, step]]
+                if free:
+                    used[d.class_name, step].add(max(free)[1])
+                hits.append(bool(free))
+            found[d.class_name].append((d.confidence, hits))
+    classes = [str(n) for n in class_names if total[str(n)]]
+    if not read or not classes:
+        return None
+    scores = np.zeros((len(classes), len(steps)))
+    for i, name in enumerate(classes):
+        rows = sorted(found[name], key=lambda r: -r[0])
+        if not rows:
+            continue
+        right = np.cumsum(np.array([r[1] for r in rows], dtype=float), axis=0)
+        precision = right / np.arange(1, len(rows) + 1)[:, None]
+        recall = right / total[name]
+        # Precision at a recall is the best still reachable from there on.
+        precision = np.maximum.accumulate(precision[::-1], axis=0)[::-1]
+        for s in range(len(steps)):
+            scores[i, s] = np.sum(np.diff(recall[:, s], prepend=0.0) * precision[:, s])
+    return {"map50": float(scores[:, 0].mean()), "map": float(scores.mean()),
+            "classes": {n: float(scores[i, 0]) for i, n in enumerate(classes)}}
+
+
 def summarise(counts: Counter, class_names: Sequence, **extra) -> dict:
     """The matrix (rows: what it said; columns: what was marked) and per-class scores."""
     labels = [str(n) for n in class_names] + [NOTHING]

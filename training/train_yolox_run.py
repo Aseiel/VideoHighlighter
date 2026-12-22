@@ -64,7 +64,25 @@ SIZES = {
 }
 
 DEFAULT_SIZE = "tiny"
-DEFAULT_IMAGE_SIZE = (416, 416)
+DEFAULT_IMAGE_SIZE = (640, 640)
+
+# How it learns. These follow the recipe small-object detectors are usually
+# fine-tuned with, after the first version of this loop (416 px, flips and
+# colour only, SGD at a fixed high rate, no averaging) found 26% of what was
+# marked in videos it had not seen, against a far better older model trained on
+# much the same labels with the recipe below.
+DEFAULT_EPOCHS = 100
+PATIENCE = 20               # rounds without a better score before stopping
+CLOSE_MOSAIC = 10           # last rounds see whole, unmixed pictures
+WARMUP_EPOCHS = 3
+NOMINAL_BATCH = 64          # gradients are gathered up to this many pictures
+FINAL_LR = 0.01             # share of the starting rate left at the end
+MAX_GRAD_NORM = 10.0
+WEIGHT_DECAY = 0.0005
+HSV = (0.015, 0.7, 0.4)     # colour change, as shares
+MOSAIC_SCALE = (0.5, 1.5)
+TRANSLATE = 0.1
+MAX_LABELS = 120            # four pictures can end up in one
 
 # Pretrained COCO checkpoints, Apache-2.0, from the same YOLOX release
 # ``tools/get_yolox_model.py`` already pulls its ONNX from.
@@ -215,6 +233,19 @@ class _LiveDetector:
 # ── pure helpers ──────────────────────────────────────────────────────────
 # Kept free of torch so the arithmetic a progress bar depends on can be tested
 # without a GPU, a dataset, or an install.
+
+def default_learning_rate(classes: int) -> float:
+    """AdamW's starting rate: fewer classes, slightly faster."""
+    return round(0.002 * 5 / (4 + max(1, classes)), 6)
+
+
+def lr_factor(progress: float, total: float) -> float:
+    """Share of the starting rate at ``progress`` epochs of ``total``: a short
+    warm-up from zero, then a straight line down to ``FINAL_LR``."""
+    line = max(0.0, 1 - progress / max(1e-9, total)) * (1 - FINAL_LR) + FINAL_LR
+    warm = min(float(WARMUP_EPOCHS), total / 5)
+    return line * min(1.0, progress / warm) if warm > 0 else line
+
 
 def eta_seconds(done: int, total: int, elapsed: float) -> float:
     """Seconds remaining, from a linear extrapolation of what has run.
@@ -426,16 +457,7 @@ def _build_exp(dataset_dir: str, num_classes: int, size: str,
             self.train_ann = "train.json"
             self.val_ann = "val.json"
             self.data_num_workers = workers
-            # The scheduler reads max_epoch to shape its cosine decay, so this
-            # has to be the real epoch count even though our loop, not YOLOX,
-            # counts the epochs.
             self.max_epoch = max(1, epochs)
-            self.eval_interval = 10 ** 9
-            # YOLOX warms up over 5 epochs by default, which is most of a short
-            # run: on 20 epochs the model would spend a quarter of its life
-            # below its intended learning rate. Scale it down for short runs
-            # and leave the default where it was designed to apply.
-            self.warmup_epochs = 1 if epochs <= 20 else 5
 
     exp = _Exp()
     exp.batch_size = batch_size
@@ -452,7 +474,7 @@ def _loader(exp, dataset_dir: str, split: str, batch_size: int,
     progress bar to mean anything.
     """
     import torch
-    from yolox.data import COCODataset, TrainTransform
+    from yolox.data import COCODataset, MosaicDetection
 
     # Validation uses TrainTransform with the augmentation switched off, NOT
     # ValTransform. YOLOX's ValTransform returns `np.zeros((1, 5))` as the
@@ -462,11 +484,7 @@ def _loader(exp, dataset_dir: str, split: str, batch_size: int,
     # here": the number looks plausible, moves barely at all between epochs,
     # and measures nothing. Found by a validation loss identical to four
     # decimals across two epochs whose training loss had moved.
-    preproc = TrainTransform(
-        max_labels=50,
-        flip_prob=0.5 if train else 0.0,
-        hsv_prob=1.0 if train else 0.0,
-    )
+    preproc = _Transform(train)
     dataset = COCODataset(
         data_dir=dataset_dir,
         json_file=f"{split}.json",
@@ -474,6 +492,13 @@ def _loader(exp, dataset_dir: str, split: str, batch_size: int,
         img_size=tuple(image_size),
         preproc=preproc,
     )
+    if train:
+        # Four pictures in one, resized and shifted: a few hundred labelled
+        # frames then never look the same twice.
+        dataset = MosaicDetection(
+            dataset, tuple(image_size), mosaic=True, preproc=preproc,
+            degrees=0.0, translate=TRANSLATE, mosaic_scale=MOSAIC_SCALE,
+            shear=0.0, enable_mixup=False, mosaic_prob=1.0)
     loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
@@ -483,6 +508,47 @@ def _loader(exp, dataset_dir: str, split: str, batch_size: int,
         collate_fn=_collate,
     )
     return dataset, loader
+
+
+class _Transform:
+    """Colour and mirror for training, plain letterboxing otherwise.
+
+    At module level, because the loader's workers are separate processes on
+    Windows and get it by pickling.
+    """
+
+    def __init__(self, train: bool):
+        from yolox.data import TrainTransform
+        self.train = train
+        self._impl = TrainTransform(max_labels=MAX_LABELS,
+                                    flip_prob=0.5 if train else 0.0, hsv_prob=0.0)
+
+    def __call__(self, image, targets, input_dim):
+        if self.train:
+            image = _recolour(image)
+            targets = targets[_whole_enough(targets)]
+        return self._impl(image, targets, input_dim)
+
+
+def _recolour(image):
+    import cv2
+    import numpy as np
+    gain = np.random.uniform(-1, 1, 3) * HSV + 1
+    hue, sat, val = cv2.split(cv2.cvtColor(image.astype(np.uint8), cv2.COLOR_BGR2HSV))
+    x = np.arange(256, dtype=np.float32)
+    return cv2.cvtColor(cv2.merge((
+        cv2.LUT(hue, (x * gain[0] % 180).astype(np.uint8)),
+        cv2.LUT(sat, np.clip(x * gain[1], 0, 255).astype(np.uint8)),
+        cv2.LUT(val, np.clip(x * gain[2], 0, 255).astype(np.uint8)))), cv2.COLOR_HSV2BGR)
+
+
+def _whole_enough(targets):
+    """Which boxes survived the cropping: a sliver at the edge of a mixed
+    picture teaches the model that slivers are the thing."""
+    import numpy as np
+    w, h = targets[:, 2] - targets[:, 0], targets[:, 3] - targets[:, 1]
+    short, long = np.minimum(w, h), np.maximum(w, h)
+    return (short >= 4) & (long <= 10 * short)
 
 
 def _collate(batch):
@@ -503,18 +569,19 @@ def _collate(batch):
 def train(dataset_dir: str,
           output_dir: str,
           class_names: Optional[Sequence] = None,
-          epochs: int = 30,
+          epochs: int = DEFAULT_EPOCHS,
           batch_size: int = 8,
           size: str = DEFAULT_SIZE,
           image_size: tuple = DEFAULT_IMAGE_SIZE,
           device: str = "AUTO",
-          learning_rate: float = 0.01,
+          learning_rate: Optional[float] = None,
           workers: Optional[int] = None,
           pretrained: bool = True,
           progress: Optional[Callable] = None,
           should_stop: Optional[Callable] = None,
           on_epoch: Optional[Callable] = None,
-          previous_weights: str = "") -> TrainingResult:
+          previous_weights: str = "",
+          patience: int = PATIENCE) -> TrainingResult:
     """Train a small detector and leave it in ``output_dir``.
 
     ``progress`` is called with a :class:`Progress` per step; ``should_stop``
@@ -525,6 +592,12 @@ def train(dataset_dir: str,
 
     ``previous_weights`` is the checkpoint this run should improve on; both are
     scored on the same held-back pictures (``TrainingResult.comparison``).
+
+    The kept weights are those of the round that *found* things best on the
+    held-back pictures (``training_report.average_precision``), and the run
+    stops after ``patience`` rounds without a better one. The validation loss
+    is still reported, but it rises while a model is still getting better at
+    finding things.
 
     Raises ``Cancelled`` if stopped, and lets any other failure propagate — a
     training run that swallows its own errors and returns a half-trained model
@@ -594,25 +667,15 @@ def train(dataset_dir: str,
     model = model.to(device)
     model.train()
 
-    # YOLOX's own parameter grouping: no weight decay on norms and biases.
-    # Worth taking from the library rather than reimplementing, since getting
-    # it wrong degrades quietly rather than failing.
-    exp.basic_lr_per_img = learning_rate / max(1, batch_size)
-    optimizer = exp.get_optimizer(batch_size)
+    optimizer = _optimizer(model, learning_rate or default_learning_rate(len(class_names)))
+    # A running average of the weights: steadier than any single step, and what
+    # is scored, previewed and saved.
+    from yolox.utils import ModelEMA
+    average = ModelEMA(model, 0.9999)
 
     steps_per_epoch = max(1, len(train_loader))
-
-    # The learning rate MUST be driven per iteration. `get_optimizer` builds
-    # the optimizer at `warmup_lr`, which is 0 by default whenever warmup is
-    # enabled, and YOLOX's own trainer raises it from the scheduler on every
-    # step. Skip that and the optimizer steps at lr=0 for the entire run: the
-    # weights never move, training loss still wanders because augmentation is
-    # random, and the only visible symptom is a validation loss that is
-    # identical to four decimal places. It cost an afternoon once; the
-    # regression test pins it.
-    lr_scheduler = exp.get_lr_scheduler(
-        exp.basic_lr_per_img * batch_size, steps_per_epoch)
     total_steps = steps_per_epoch * max(1, epochs)
+    gather = max(1, round(NOMINAL_BATCH / max(1, batch_size)))
     # Plain ASCII deliberately: this can run from a bare console, and on a
     # Windows codepage that is not UTF-8 (cp1250 here) an emoji in a print
     # raises UnicodeEncodeError and takes the whole run down with it.
@@ -622,7 +685,7 @@ def train(dataset_dir: str,
     history = []
     train_seconds, train_images = 0.0, 0
     val_seconds, val_images = 0.0, 0
-    best_val = float("inf")
+    best_val, best_score, best_epoch = float("inf"), -1.0, 0
     last_train_loss = float("nan")
     completed = 0
     os.makedirs(output_dir, exist_ok=True)
@@ -630,7 +693,10 @@ def train(dataset_dir: str,
 
     for epoch in range(1, epochs + 1):
         model.train()
+        if epoch > epochs - CLOSE_MOSAIC and epochs > CLOSE_MOSAIC:
+            train_loader.dataset.enable_mosaic = False
         running, counted = 0.0, 0
+        optimizer.zero_grad(set_to_none=True)
         epoch_started = time.perf_counter()
         for step, (images, targets) in enumerate(train_loader, start=1):
             _check_stop()
@@ -638,17 +704,20 @@ def train(dataset_dir: str,
             images = images.to(device, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
 
-            global_iter = (epoch - 1) * steps_per_epoch + (step - 1)
-            lr = lr_scheduler.update_lr(global_iter + 1)
+            # The rate MUST be driven per step: left at the optimizer's own
+            # value there is no warm-up and no decay, and nothing says so.
+            position = epoch - 1 + step / steps_per_epoch
             for group in optimizer.param_groups:
-                group["lr"] = lr
+                group["lr"] = group["initial_lr"] * lr_factor(position, epochs)
 
             outputs = model(images, targets)
             loss = outputs["total_loss"]
-
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            optimizer.step()
+            (loss / gather).backward()
+            if step % gather == 0 or step == steps_per_epoch:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), MAX_GRAD_NORM)
+                optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                average.update(model)
 
             running += float(loss.detach().cpu())
             counted += 1
@@ -667,22 +736,27 @@ def train(dataset_dir: str,
         last_train_loss = running / max(1, counted)
         train_seconds += time.perf_counter() - epoch_started
         val_started = time.perf_counter()
-        val_loss = _validate(model, val_loader, device, _check_stop)
+        val_loss = _validate(average.ema, val_loader, device, _check_stop)
+        score = _score(average.ema, device, class_names, image_size, dataset_dir, should_stop)
+        _check_stop()
         if val_loader is not None and len(val_loader):
             val_seconds += time.perf_counter() - val_started
             val_images += len(val_loader.dataset)
         history.append({"epoch": epoch, "train_loss": last_train_loss,
-                        "val_loss": val_loss})
+                        "val_loss": val_loss, "score": score})
         completed = epoch
         print(f"   epoch {epoch}/{epochs}  train {last_train_loss:.4f}"
-              + (f"  val {val_loss:.4f}" if val_loss == val_loss else ""))
+              + (f"  val {val_loss:.4f}" if val_loss == val_loss else "")
+              + (f"  score {score['map50']:.3f} / {score['map']:.3f}" if score else ""))
 
         # Save on improvement, or unconditionally when there is nothing to
         # judge by — a run with no validation split should still leave a model.
-        improved = val_loss < best_val if val_loss == val_loss else True
+        improved = score["map"] > best_score if score else True
         if improved:
+            best_epoch = epoch
+            best_score = score["map"] if score else best_score
             best_val = val_loss if val_loss == val_loss else best_val
-            torch.save({"model": model.state_dict(),
+            torch.save({"model": average.ema.state_dict(),
                         "class_names": class_names,
                         "size": size,
                         "image_size": list(image_size)}, weights_path)
@@ -696,12 +770,16 @@ def train(dataset_dir: str,
                     train_loss=last_train_loss, val_loss=val_loss,
                     elapsed=elapsed,
                     eta=eta_seconds(done, total_steps, elapsed),
-                    detector=_LiveDetector(model, device, class_names, image_size),
+                    detector=_LiveDetector(average.ema, device, class_names, image_size),
                 ))
             except Cancelled:
                 raise
             except Exception as e:  # noqa: BLE001 - a preview must never end a run
                 print(f"[train] epoch report failed ({type(e).__name__}: {e})")
+
+        if score and epoch - best_epoch >= patience:
+            print(f"[train] no better score for {patience} rounds; keeping round {best_epoch}")
+            break
 
     labels_path = write_labels_sidecar(
         os.path.join(output_dir, "labels.json"), class_names)
@@ -762,6 +840,32 @@ def _report(model, weights_path, device, class_names, image_size,
         return "", None
 
 
+def _optimizer(model, rate: float):
+    """AdamW, with no decay on norms and biases."""
+    import torch
+
+    norms = tuple(v for k, v in torch.nn.__dict__.items() if "Norm" in k and isinstance(v, type))
+    plain, decayed = [], []
+    for module in model.modules():
+        for name, p in module.named_parameters(recurse=False):
+            if p.requires_grad:
+                (plain if name == "bias" or isinstance(module, norms) else decayed).append(p)
+    optimizer = torch.optim.AdamW(
+        [{"params": decayed, "weight_decay": WEIGHT_DECAY},
+         {"params": plain, "weight_decay": 0.0}], lr=rate, betas=(0.9, 0.999))
+    for group in optimizer.param_groups:
+        group["initial_lr"] = rate
+    return optimizer
+
+
+def _score(model, device, class_names, image_size, dataset_dir, should_stop) -> Optional[dict]:
+    """How well it finds what is marked in the held-back pictures, or ``None``."""
+    from modules.vision.training_report import average_precision
+    return average_precision(
+        _LiveDetector(model, device, class_names, image_size, score_thr=0.01),
+        dataset_dir, class_names, should_stop=should_stop)
+
+
 def _validate(model, loader, device, check_stop) -> float:
     """Mean validation loss, or NaN when there is nothing to validate against.
 
@@ -779,6 +883,10 @@ def _validate(model, loader, device, check_stop) -> float:
     import torch
 
     model.train()   # YOLOX only computes losses in train mode
+    # ...but its norms must not learn from the pictures it is checked on.
+    for module in model.modules():
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+            module.eval()
     total, batches = 0.0, 0
     with torch.no_grad():
         for images, targets in loader:
@@ -787,4 +895,5 @@ def _validate(model, loader, device, check_stop) -> float:
             targets = targets.to(device, non_blocking=True)
             total += float(model(images, targets)["total_loss"].detach().cpu())
             batches += 1
+    model.eval()
     return total / max(1, batches)
