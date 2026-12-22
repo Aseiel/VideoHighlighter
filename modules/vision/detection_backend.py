@@ -1,11 +1,13 @@
-"""Object detector backend — YOLOX (Apache-2.0) detector runtime.
+"""Object detector backend — YOLOX and RF-DETR (both Apache-2.0) runtimes.
 
 WHY THIS EXISTS
-    Both editions detect objects with YOLOX. An AGPL detector would make every
-    model trained on top of it AGPL-encumbered too, and models people train and
-    share have to be usable by anyone, in any build. This module provides the
-    permissively-licensed detector, producing the output the rest of the
-    pipeline (object detection, the composition engine, etc.) already consumes.
+    Both editions detect objects with YOLOX, and also run an RF-DETR model a
+    user trained (slower, and more accurate in the comparison made so far).
+    An AGPL detector would make every model trained on top of it
+    AGPL-encumbered too, and models people train and share have to be usable by
+    anyone, in any build. This module provides the permissively-licensed
+    detectors, producing the output the rest of the pipeline (object detection,
+    the composition engine, etc.) already consumes.
     Kept byte-identical between the two editions.
 
 STATUS:  ✅ WORKING with official YOLOX COCO weights.
@@ -311,29 +313,97 @@ class ModernYoloOnnxDetector:
         return dets
 
 
+class RfDetrDetector:
+    """RF-DETR (Nano to Large, Apache-2.0) via OpenVINO, from its exported IR
+    or ONNX. Implements the Detector protocol.
+
+    Unlike the YOLO families it answers with a fixed number of finds and is
+    trained to name each thing once, so there is no grid to decode and no NMS.
+    Two outputs: boxes ``[1, finds, 4]`` (centre and size, as shares of the
+    frame) and scores ``[1, finds, num_classes + 1]`` before the sigmoid, whose
+    last column is not a class. One find may carry several classes.
+    """
+
+    MAX_FINDS = 300
+
+    def __init__(self, ov_model_xml: str, class_names: Sequence[str],
+                 device: str = "GPU", score_thr: float = SCORE_THR):
+        import openvino as ov  # lazy
+        self.class_names = list(class_names)
+        self.score_thr = float(score_thr)
+        core = ov.Core()
+        model = core.read_model(ov_model_xml)
+        try:
+            self._compiled = core.compile_model(model, device)
+        except Exception:
+            self._compiled = core.compile_model(model, "CPU")
+        # The position encoding is fixed at export, so the input is static.
+        shape = self._compiled.input(0).partial_shape
+        self.input_size = (shape[2].get_length(), shape[3].get_length())
+
+    def _preprocess(self, frame_bgr):
+        import cv2
+        import numpy as np
+        in_h, in_w = self.input_size
+        # Stretched, not letterboxed: the way it is trained.
+        rgb = cv2.cvtColor(cv2.resize(frame_bgr, (in_w, in_h), interpolation=cv2.INTER_LINEAR),
+                           cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        rgb = (rgb - np.float32([0.485, 0.456, 0.406])) / np.float32([0.229, 0.224, 0.225])
+        return np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.float32)
+
+    def detect(self, frame_bgr) -> list[Detection]:
+        import numpy as np
+        h, w = frame_bgr.shape[:2]
+        out = self._compiled([self._preprocess(frame_bgr)])
+        boxes, logits = np.array(out[0])[0], np.array(out[1])[0]
+        scores = 1.0 / (1.0 + np.exp(-logits[:, :len(self.class_names)]))
+        finds, classes = np.nonzero(scores > self.score_thr)
+        best = np.argsort(-scores[finds, classes], kind="stable")[:self.MAX_FINDS]
+        dets: list[Detection] = []
+        for q, c in zip(finds[best], classes[best]):
+            cx, cy, bw, bh = (float(v) for v in boxes[q])
+            dets.append(Detection(int(c), self.class_names[c], float(scores[q, c]),
+                                  (cx - bw / 2) * w, (cy - bh / 2) * h,
+                                  (cx + bw / 2) * w, (cy + bh / 2) * h))
+        return dets
+
+
 def create_detector(model_xml: str, class_names: Sequence[str], device: str = "GPU",
                     score_thr: float = SCORE_THR, nms_thr: float = NMS_THR):
     """Build the right Detector for a model file by inspecting its output layout,
-    so both YOLOX raw-grid exports and modern single-stage YOLO detect exports work:
+    so YOLOX raw-grid, modern single-stage YOLO detect and RF-DETR exports work:
 
         YOLOX      : output [1, num_anchors, 5+num_classes]  (channels last, objectness)
         modern YOLO: output [1, 4+num_classes, num_anchors]  (channels first, no obj)
+        RF-DETR    : outputs [1, finds, 4] and [1, finds, num_classes+1]
 
-    The anchor dimension always dwarfs the channel dimension, so whichever of the
-    two trailing dims is larger is the anchor axis — which tells us the layout.
+    In a YOLO output the anchor dimension always dwarfs the channel dimension, so
+    whichever of the two trailing dims is larger is the anchor axis — which tells
+    us the layout.
     Falls back to YOLOX when the shape is dynamic/unknown (the historical default).
     """
+    layout = _export_layout(model_xml)
+    if layout == "rfdetr":
+        return RfDetrDetector(model_xml, class_names, device=device, score_thr=score_thr)
+    cls = ModernYoloOnnxDetector if layout == "modern" else YoloxOpenVINODetector
+    return cls(model_xml, class_names, device=device, score_thr=score_thr, nms_thr=nms_thr)
+
+
+def _export_layout(model_xml: str) -> str:
+    """``"rfdetr"``, ``"modern"`` or ``"yolox"`` (also when it cannot tell)."""
     import openvino as ov  # lazy
     try:
-        shape = ov.Core().read_model(model_xml).output(0).partial_shape
-        d1, d2 = shape[1], shape[2]
+        shapes = [o.partial_shape for o in ov.Core().read_model(model_xml).outputs]
+        if len(shapes) == 2:
+            boxes, scores = ([d.get_length() for d in s] for s in shapes)
+            if len(boxes) == len(scores) == 3 and boxes[2] == 4 and boxes[1] == scores[1]:
+                return "rfdetr"
+        d1, d2 = shapes[0][1], shapes[0][2]
         if d1.is_static and d2.is_static and d1.get_length() < d2.get_length():
-            return ModernYoloOnnxDetector(model_xml, class_names, device=device,
-                                          score_thr=score_thr, nms_thr=nms_thr)
+            return "modern"
     except Exception:
         pass
-    return YoloxOpenVINODetector(model_xml, class_names, device=device,
-                                 score_thr=score_thr, nms_thr=nms_thr)
+    return "yolox"
 
 
 class MixedDetector:

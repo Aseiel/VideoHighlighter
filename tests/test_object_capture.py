@@ -11,7 +11,7 @@ import pytest
 
 from modules.capture import capture_spans as cs
 from modules.capture.object_session import ObjectSession
-from tests.test_npu_detector import fake_obs, real_libs  # noqa: F401  (fixtures)
+from tests.test_npu_detector import fake_obs  # noqa: F401  (fixture)
 
 
 def _session(tmp_path, t0=1_000_000.0):

@@ -194,3 +194,44 @@ def _no_ui_language_leaks():
             core.set_language("en")
     except Exception:
         pass
+
+
+# --- the real cv2 and openvino, for tests that need pixels and a runtime ----
+
+_REAL_LIBS: dict = {}
+
+
+def _is_heavy(name: str) -> bool:
+    return name == "cv2" or name.split(".")[0] == "openvino"
+
+
+@pytest.fixture
+def real_libs():
+    """Borrow the installed cv2 and openvino, then hand the shims back.
+
+    Here rather than in a test file because openvino cannot be imported twice
+    in one process: a second copy of this would skip whatever ran after it.
+    """
+    shims = {k: v for k, v in sys.modules.items() if _is_heavy(k)}
+    for k, v in shims.items():
+        if isinstance(v, MagicMock):
+            del sys.modules[k]
+    if _REAL_LIBS:
+        sys.modules.update(_REAL_LIBS)
+    else:
+        try:
+            import cv2  # noqa: F401
+            import openvino  # noqa: F401
+            import openvino.preprocess  # noqa: F401
+        except Exception:
+            for k in [k for k in sys.modules if _is_heavy(k)]:
+                del sys.modules[k]
+            sys.modules.update(shims)
+            pytest.skip("needs the real OpenCV and OpenVINO")
+        _REAL_LIBS.update({k: v for k, v in sys.modules.items() if _is_heavy(k)})
+    try:
+        yield
+    finally:
+        for k in [k for k in sys.modules if _is_heavy(k)]:
+            del sys.modules[k]
+        sys.modules.update(shims)

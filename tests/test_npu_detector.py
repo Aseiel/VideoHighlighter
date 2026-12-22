@@ -6,8 +6,8 @@ known box per frame. Only the parity check at the end needs the real NPU and
 the stock models, and skips without them.
 
 conftest.py swaps cv2 and openvino for MagicMocks; tests here that need real
-pixels and a real runtime borrow the installed modules through ``real_libs``
-and hand the shims back afterwards, as ``real_opencv()`` does for cv2.
+pixels and a real runtime borrow the installed modules through conftest's
+``real_libs``.
 """
 from __future__ import annotations
 
@@ -18,9 +18,7 @@ import math
 import os
 import socket
 import struct
-import sys
 import threading
-from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -28,42 +26,6 @@ import pytest
 from npu_obs.spans import Span, SpanTracker, summarize
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# --- real cv2 / openvino for the tests that need them -----------------------
-
-_REAL: dict = {}
-
-
-def _heavy(name: str) -> bool:
-    return name == "cv2" or name == "openvino" or name.startswith("openvino.")
-
-
-@pytest.fixture
-def real_libs():
-    shims = {k: v for k, v in sys.modules.items() if _heavy(k)}
-    for k, v in shims.items():
-        if isinstance(v, MagicMock):
-            del sys.modules[k]
-    if _REAL:
-        sys.modules.update(_REAL)
-    else:
-        try:
-            import cv2  # noqa: F401
-            import openvino  # noqa: F401
-            import openvino.preprocess  # noqa: F401
-        except Exception:
-            for k in [k for k in sys.modules if _heavy(k)]:
-                del sys.modules[k]
-            sys.modules.update(shims)
-            pytest.skip("needs the real OpenCV and OpenVINO")
-        _REAL.update({k: v for k, v in sys.modules.items() if _heavy(k)})
-    try:
-        yield
-    finally:
-        for k in [k for k in sys.modules if _heavy(k)]:
-            del sys.modules[k]
-        sys.modules.update(shims)
-
 
 # --- a YOLOX-shaped model with a known answer -------------------------------
 
