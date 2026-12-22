@@ -433,7 +433,7 @@ def report_routing(scenario: Scenario) -> None:
     _line("pipeline backend", info.backend_name)
     _line("  gpu_available", info.gpu_available)
     _line("  dml_device", info.dml_device)
-    _line("  pytorch_device (gates R3D)", info.pytorch_device)
+    _line("  pytorch_device", info.pytorch_device)
     _line("  openvino_device", info.openvino_device)
 
     _line("adapters", dml.adapter_names() or "[]")
@@ -445,17 +445,8 @@ def report_routing(scenario: Scenario) -> None:
     _line("CLIP resolve_device('dml')", cp.resolve_device("dml"))
     _line("encoder vendor", es.preferred_gpu_vendor())
     _line("onnx_dml_yolo (detector)", getattr(info, "onnx_dml_yolo", False))
-    _line("onnx_dml_torch (R3D)", getattr(info, "onnx_dml_torch", False))
+    _line("onnx_dml_torch", getattr(info, "onnx_dml_torch", False))
 
-    # Action recognition. The viewer and the pipeline share this mapping, so
-    # one line covers both — and a disagreement between them would mean a cache
-    # built by one is a cache the other would not have produced.
-    from modules.report import analysis_ondemand as ao
-    quiet = lambda *a, **k: None  # noqa: E731
-    enable, half, device, onnx_dml = ao._r3d_flags("auto", log=quiet)
-    _line("R3D on 'auto'",
-          f"enabled={enable} fp16={half} device={device} onnx_dml={onnx_dml}")
-    _line("R3D on 'r3d_cpu'", ao._r3d_flags("r3d_cpu", log=quiet))
 
 
 def exercise_tensors(scenario: Scenario) -> None:
@@ -490,23 +481,7 @@ def exercise_tensors(scenario: Scenario) -> None:
         _line("forward pass", f"ok, output {tuple(out.shape)}")
     except Exception as e:
         _line("forward pass", f"raised {type(e).__name__}: {e}")
-        _line("", "^ this is the class of failure the CLIP loader and R3D's "
-                  "warm-up both fall back from")
-
-    # The R3D question, at the shape the wrapper's warm-up actually uses. 3D
-    # convolution is the least certain corner of DirectML's operator coverage
-    # and the one real reason action recognition might not survive there, so it
-    # gets its own line rather than hiding inside the generic forward above.
-    conv3d = nn.Conv3d(3, 8, kernel_size=3, padding=1)
-    try:
-        conv3d = conv3d.to(device)
-        clip = torch.zeros(1, 3, 16, 112, 112).to(device)
-        with torch.no_grad():
-            _line("conv3d at R3D clip shape", f"ok, output {tuple(conv3d(clip).shape)}")
-    except Exception as e:
-        _line("conv3d at R3D clip shape", f"raised {type(e).__name__}: {e}")
-        _line("", "^ R3DModelWrapper._warmup() catches this at load and moves "
-                  "action recognition to the CPU")
+        _line("", "^ this is the class of failure the CLIP loader falls back from")
 
     # The allocation ceiling, the way tools/check_directml.py measures it.
     largest, mb = 0, 64

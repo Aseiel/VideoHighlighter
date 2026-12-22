@@ -47,7 +47,7 @@ NOT_IMPORTED = {
     "more-itertools": "openai-whisper uses it",
     "numba": "openai-whisper uses it",
     "onnxruntime-directml": "imported as onnxruntime (modules/system/ort_directml.py)",
-    "onnxscript": "torch.onnx.export uses it (modules/vision/r3d_onnx.py)",
+    "onnxscript": "torch.onnx.export uses it (training/export_yolox.py)",
     "pandas": "its pandas.libs holds the MSVC runtime ml_dtypes links against, which the "
               "release build's numpy lacks (packaging/pyinstaller-hooks/hook-ml_dtypes.py)",
     "protobuf": "onnx uses it",

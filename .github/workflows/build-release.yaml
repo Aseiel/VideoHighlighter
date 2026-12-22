@@ -188,7 +188,6 @@ jobs:
             --add-data "models;models" `
             --add-data "video_ai_editor/VRVideoOutput.qml;video_ai_editor" `
             --add-data "video_ai_editor/models;video_ai_editor/models" `
-            --hidden-import convert_pth_to_openvino `
             --hidden-import crop_actions `
             --hidden-import downloader `
             --hidden-import object_recognition `
@@ -805,7 +804,6 @@ jobs:
             --add-data "packs.lock.json:." \
             --add-binary "7z-mac/7zz:." \
             --add-data "7z-mac/License.txt:7-Zip" \
-            --hidden-import convert_pth_to_openvino \
             --hidden-import crop_actions \
             --hidden-import downloader \
             --hidden-import object_recognition \

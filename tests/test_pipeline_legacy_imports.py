@@ -23,8 +23,7 @@ import pytest
 def _shim_heavy_for_pipeline_import() -> None:
     """Pipeline.py imports torch / cv2 / openvino at the top.
     The conftest already shims most of these, but pipeline also imports
-    `action_recognition` and `object_recognition` (siblings, not under
-    `modules.`). Shim them too.
+    `object_recognition` (a sibling, not under `modules.`).
     """
     # NB: do NOT shim `object_recognition` — we want the real module so we
     # can verify it correctly imports `seconds_to_mmss` from
@@ -32,7 +31,6 @@ def _shim_heavy_for_pipeline_import() -> None:
     # is itself shim-friendly (cv2 is already shimmed by
     # conftest.py, and the rest is stdlib + numpy).
     for name in (
-        "action_recognition",  # heavy openvino + torch; keep shimmed
         "modules.audio.audio_peaks",
         "modules.segments.motion_scene_detect_optimized",
         "modules.media.video_cache",
