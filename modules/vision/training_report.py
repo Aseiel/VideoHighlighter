@@ -33,6 +33,7 @@ OK, WARN, BAD = "ok", "warn", "bad"
 
 # What fixes a finding (``label_fixes`` does the work, ``ui.label_fixer`` asks).
 EMPTY, EXAMPLES, REDRAW, IN_USE, TEST = "empty", "examples", "redraw", "in_use", "test"
+TO_CHECK = "to_check"
 
 NOTHING = "nothing"             # the extra row and column of the matrix
 MATCH_IOU = 0.45                # overlap at which a find counts as the marked thing

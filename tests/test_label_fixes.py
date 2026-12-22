@@ -240,6 +240,31 @@ def test_clicked_pictures_are_not_saved_as_empty(ui, tmp_path):
     page.deleteLater()
 
 
+def test_first_guesses_wait_for_a_person(ui, tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    for t in (100.0, 200.0):
+        store.add(LabelledBox(video="a_highlight_1.mp4", time=t, class_name="bird",
+                              box=(.2, .2, .1, .1), source="guess"))
+    store.save()
+    before = len(report.from_store(_load(store)))
+    window = ui.LabelFixer(store.path)
+    check, _ = window.fix_buttons[0]
+    assert check["kind"] == report.TO_CHECK and check["name"].startswith("2 ")
+    opened = []
+    monkeypatch.setattr(window, "_queue", lambda *a: opened.append(a))
+    window.fix(check)
+    keys, names = opened[0][:2]
+    assert len(keys) == 2 and names == ["bird", "cat", "dog"]
+
+    queue = ui.PictureQueue(store.path, keys, names, "", read=_frame)
+    assert [name for _, name in queue.canvas.items()] == ["bird"]
+    queue.save()
+    after = _load(store)
+    assert len(fixes.to_check(after)) == 1
+    assert len(report.from_store(after)) == before + 1
+    assert [b.source for b in after.accepted() if b.class_name == "bird"] == ["hand"]
+
+
 def test_new_class_names_are_offered_first(ui, tmp_path, monkeypatch):
     store = _store(tmp_path)
     window = ui.LabelFixer(store.path)

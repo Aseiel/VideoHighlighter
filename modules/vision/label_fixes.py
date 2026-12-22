@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from typing import Iterable, Optional, Sequence
 
 from modules.vision.label_store import (
-    ACCEPTED, NEGATIVE, REJECTED, LabelledBox, LabelStore, from_labeler_export, source_of,
+    ACCEPTED, NEGATIVE, PENDING, REJECTED, LabelledBox, LabelStore, from_labeler_export, source_of,
 )
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v")
@@ -135,6 +135,18 @@ def with_all(store: LabelStore, classes: Sequence) -> list:
     want = set(classes)
     return spread(key for key, boxes in pictures(store).items()
                   if want <= {b.class_name for b in boxes})
+
+
+def to_check(store: LabelStore) -> list:
+    """Pictures with a first guess in them that nobody has confirmed. Training
+    does not use them until somebody has."""
+    return spread({(b.video, b.time) for b in store.pending()})
+
+
+def shown(store: LabelStore, key: tuple) -> list:
+    """What to put on the picture: accepted boxes and first guesses."""
+    return [b for b in store.boxes if (b.video, b.time) == tuple(key)
+            and b.verdict in (ACCEPTED, PENDING)]
 
 
 def video_seconds(video: str) -> float:

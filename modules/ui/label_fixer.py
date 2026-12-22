@@ -129,7 +129,7 @@ class PictureQueue(QDialog):
             self.canvas.deleteLater()
         key = self.keys[self.at]
         store = LabelStore(self.store_path).load()
-        boxes = [(b.box, b.class_name) for b in fixes.pictures(store).get(key, [])]
+        boxes = [(b.box, b.class_name) for b in fixes.shown(store, key)]
         self.canvas = BoxCanvas(_image(frame), boxes, max_size=(1100, 620),
                                 class_names=self.classes, default_class=self.current)
         self.canvas.picked.connect(self._picked)
@@ -321,6 +321,13 @@ class LabelFixer(QWidget):
     def refresh(self) -> None:
         store = LabelStore(self.store_path).load()
         self.result = report.health(report.from_store(store))
+        waiting = fixes.to_check(store)
+        if waiting:
+            self.result["checks"].insert(0, {
+                "level": report.WARN, "name": f"{len(waiting)} pictures to check",
+                "detail": "They carry a first guess. Training leaves them out until you "
+                          "have confirmed or corrected them.", "fix": "",
+                "kind": report.TO_CHECK, "classes": []})
         self.head.setText(
             f"{self.result['pictures']} pictures from {self.result.get('sources', 0)} "
             f"video(s), {self.result['empty']} with nothing in them. Fix one thing, train, "
@@ -399,7 +406,8 @@ class LabelFixer(QWidget):
     # ── fixing ───────────────────────────────────────────────────────────
 
     def fix(self, check: dict) -> None:
-        {report.EMPTY: self.fix_empty,
+        {report.TO_CHECK: self.fix_to_check,
+         report.EMPTY: self.fix_empty,
          report.TEST: self.fix_test,
          report.EXAMPLES: lambda: self.fix_examples(check["classes"][0]),
          report.REDRAW: lambda: self.fix_redraw(check["classes"]),
@@ -424,6 +432,13 @@ class LabelFixer(QWidget):
         self._prepare()
         PictureQueue(self.store_path, keys, classes, intro, current, parent=self).exec()
         self._done()
+
+    def fix_to_check(self) -> None:
+        store = LabelStore(self.store_path).load()
+        names = sorted({b.class_name for b in store.accepted() + store.pending()} - {""})
+        self._queue(fixes.to_check(store), names,
+                    "These boxes are a first guess. Press Enter if they are right; otherwise "
+                    "click a box and pick the class that fits it.")
 
     def fix_empty(self) -> None:
         videos = self._videos("Videos to take ordinary pictures from")
