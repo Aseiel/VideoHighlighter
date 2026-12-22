@@ -218,3 +218,18 @@ def test_the_window_opens_the_check_and_the_report(tmp_path, monkeypatch):
     assert (tmp_path / "training_run" / "examples.html").exists()
     section._fixer.close()
     section.deleteLater()
+
+
+def test_score_reads_the_class_names_beside_the_model(tmp_path, monkeypatch):
+    from modules.vision import detection_backend
+    from modules.vision import training_report as tr
+    (tmp_path / "labels.json").write_text('["cat"]', encoding="utf-8")
+    seen = []
+
+    def create(model, names, score_thr):
+        seen.append(list(names))
+        return SimpleNamespace(class_names=list(names), detect=lambda image: [])
+    monkeypatch.setattr(detection_backend, "create_detector", create)
+    assert tr.main(["score", str(tmp_path / "m.xml"), str(tmp_path),
+                    "--out", str(tmp_path / "r.html")]) == 0
+    assert seen == [["cat"]]

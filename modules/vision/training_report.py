@@ -583,8 +583,10 @@ def main(argv: Optional[Sequence] = None) -> int:
     conf = None
     pictures = read(args.labels if args.what == "check" else args.dataset)
     if args.what == "score":
-        from modules.vision.detection_backend import create_detector
-        detector = create_detector(args.model, score_thr=SCORE_THR)
+        from modules.vision.detection_backend import create_detector, load_class_names
+        detector = create_detector(args.model, load_class_names(
+            os.path.join(os.path.dirname(args.model), "labels.json")),
+                                   score_thr=SCORE_THR)
         conf = confusion(detector, args.dataset, detector.class_names)
     result = health(pictures)
     for c in result["checks"]:
